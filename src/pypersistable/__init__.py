@@ -1,6 +1,7 @@
 from pydantic_addons import DiscriminatedUnion
 
 from .arrow import ArrowConverter, UnsupportedTypeError
+from .event_sourced import Event, EventSourced
 from .fs_store import FSStore, RecordFormat, persistable_arrow_converter
 from .persistable import Identifiable, IdField, Unique
 from .persistable_id import PersistableId
@@ -17,6 +18,8 @@ from .type_registry import RegistrationError, TypeRegistry, UnregisteredTypeErro
 __all__ = (
     "ArrowConverter",
     "DiscriminatedUnion",
+    "Event",
+    "EventSourced",
     "FSStore",
     "IdField",
     "Identifiable",
