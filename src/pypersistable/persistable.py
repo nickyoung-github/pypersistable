@@ -43,8 +43,25 @@ _ID_ONLY = "id_only"
 _COMPUTING_IDS: ContextVar[tuple[Any, ...]] = ContextVar("_COMPUTING_IDS", default=())
 
 
+class _Columns:
+    """A class's stand-in for queries, as its attribute c: see query.columns"""
+
+    def __get__[T](self, obj: Any, owner: type[T]) -> type[T]:
+        # Not of a class which is still being made: dataclass and pydantic take an attribute of the name of a field,
+        # as one named c would have this, to be the field's default
+        if not {"__dataclass_fields__", "__pydantic_fields__"} & vars(owner).keys():
+            raise AttributeError("c")
+        from .query import columns  # Lazily: it needs sqlalchemy
+
+        return columns(owner)
+
+
 class Persistable:
     __object_entry_time = None  # Not annotated, so that it is not a field
+
+    c = _Columns()
+    """A stand-in for the class, whose attributes are the query columns of its fields: Trade.c.notional > 1e6. As
+    query.columns gives. Not of a class with a field named c which has a default, whose attribute that is"""
 
     def __hash__(self):
         return hash(self.object_id)
