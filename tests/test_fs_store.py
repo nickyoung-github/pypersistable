@@ -46,7 +46,9 @@ def json_store(tmp_path) -> FSStore:
 
 
 def test_repr(json_store, tmp_path):
-    assert repr(json_store) == f"FSStore('file://{tmp_path}', RecordFormat.Json)"
+    # Of its root as a URL: so with / on Windows too
+    root = tmp_path.as_posix()
+    assert repr(json_store) == f"FSStore('file://{root}', RecordFormat.Json)"
 
 
 def test_failed_write_leaves_no_dangling_reference(json_store, monkeypatch):
