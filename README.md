@@ -94,9 +94,12 @@ A better approach is to declare the valid types using a python `Union`. pydantic
 actual type on deserialisation but it can be preferable to indicate that explicitly. I got tired of trying to use
 half-baked implementations from Stack Overflow so I wrote `DiscriminatedUnion`, which does this by:
 - Adding a type specifier to the JSON schema
-- Adding that type specifier to the serialisation payload (the type's module and qualified name - no need for the
-  type registry as the union tells us the type)
-- Extracting and removing the type specifier from the deserialisation payload and selecting the appropriate type
+- Wrapping the serialisation payload with that type specifier, as `{"t": specifier, "v": payload}` (the type's module
+  and qualified name - no need for the type registry as the union tells us the type)
+- Reading the type specifier from the deserialisation payload and selecting the appropriate type
+
+It now lives in [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons), which has no dependencies and
+which `pypersistable` re-exports it from, so that other projects serialise it the same way.
 
 ```python
 @dataclass
@@ -308,7 +311,7 @@ The Parquet schema is generated from the type hints, with:
 - `dict` as maps, whose keys must be scalar: composite ones, e.g. tuples, raise `UnsupportedTypeError`
 - `UUID` as strings
 - `Reference` as the referenced object's `object_id`, so `by_reference=False` is not supported
-- `DiscriminatedUnion` as a struct of the type specifier and a nullable field per member
+- `DiscriminatedUnion` as a struct of a nullable field per member, named by its type specifier
 
 Parquet has no union type: other than `T | None`, unions must be a `Reference` (of `Persistable`) or a
 `DiscriminatedUnion`. Unsupported types raise `UnsupportedTypeError`.

@@ -1,6 +1,7 @@
+from pydantic_addons import DiscriminatedUnion
+
 from .arrow import ArrowConverter, UnsupportedTypeError
 from .dataclass_validation import ValidatingDataclassMeta
-from .discriminated_union import DiscriminatedUnion
 from .fs_store import (
     FSStore,
     IncompatibleSchemaError,

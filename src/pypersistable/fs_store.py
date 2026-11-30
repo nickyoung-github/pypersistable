@@ -15,9 +15,9 @@ from fsspec import url_to_fs
 from fsspec.implementations.local import LocalFileSystem
 from orjson import dumps, loads
 from pydantic import ValidationError
+from pydantic_addons import AS_STRUCT, DiscriminatedMarker, tag
 
 from .arrow import ArrowConverter, UnsupportedTypeError
-from .discriminated_union import STRUCT_LAYOUT, TAG_FIELD, DiscriminatedUnionInfo
 from .persistable import Persistable
 from .persistable_id import PersistableId
 from .persistable_store_base import PersistableStoreBase, _check_json, _DataRecord
@@ -50,13 +50,12 @@ def persistable_arrow_converter() -> ArrowConverter:
         return pa.string() if any(isinstance(m, _Reference) for m in metadata) else None
 
     def discriminated_union(
-        converter: ArrowConverter, _: Any, metadata: tuple[Any, ...]
+        converter: ArrowConverter, hint: Any, metadata: tuple[Any, ...]
     ) -> pa.DataType | None:
-        # A struct of the tag and a nullable field per member: see discriminated_union.STRUCT_LAYOUT
-        for info in (m for m in metadata if isinstance(m, DiscriminatedUnionInfo)):
-            members = ((tag, converter.arrow_type(t)) for tag, t in info.members)
-            return pa.struct([(TAG_FIELD, pa.string()), *members])
-        return None
+        # A struct of a nullable field per member, named by its tag: as pydantic-addons writes one, AS_STRUCT
+        if (members := _members(hint, metadata)) is None:
+            return None
+        return pa.struct([(t, converter.arrow_type(m)) for t, m in members.items()])
 
     converter = ArrowConverter()
     converter.add_handler(union)  # Added first, so checked after the others
@@ -127,14 +126,24 @@ def _differences(
         yield path, f"{arrow_type}, but {file_type} when persisted"
 
 
+def _members(hint: Any, metadata: tuple[Any, ...]) -> dict[str, Any] | None:
+    # The members of a DiscriminatedUnion, by their tags: None of any other hint, with its Annotated metadata
+    if not any(isinstance(m, DiscriminatedMarker) for m in metadata):
+        return None
+    return {tag(member): member for member in get_args(hint)}
+
+
 def _unwrap(hint: Any) -> tuple[Any, tuple[Any, ...]]:
-    # The type and Annotated metadata of a hint, which, if a union, is persisted, so is T | None
+    # The type and Annotated metadata of a hint, which, if a union, is persisted: so is T | None, or the union of
+    # the members of a DiscriminatedUnion
     metadata = ()
     while True:
         if get_origin(hint) is Annotated:
             hint, *extra = get_args(hint)
             metadata += tuple(extra)
-        elif get_origin(hint) in (Union, UnionType):
+        elif get_origin(hint) in (Union, UnionType) and not any(
+            isinstance(m, DiscriminatedMarker) for m in metadata
+        ):
             hint = next(a for a in get_args(hint) if a is not NoneType)
         else:
             return hint, metadata
@@ -210,10 +219,8 @@ class FSStore(PersistableStoreBase):
         # Whether the struct-like type at path (as from _differences) within hint allows extra fields
         for segment in path:
             hint, metadata = _unwrap(hint)
-            if info := next(
-                (m for m in metadata if isinstance(m, DiscriminatedUnionInfo)), None
-            ):
-                hint = dict(info.members)[segment]
+            if (members := _members(hint, metadata)) is not None:
+                hint = members[segment]
             elif get_origin(hint) in (dict, Mapping):
                 hint = get_args(hint)[segment == "value"]
             elif get_origin(hint) is not None:
@@ -222,7 +229,7 @@ class FSStore(PersistableStoreBase):
                 hint = self.__arrow.struct_fields(hint)[segment]  # pyright: ignore[reportOptionalSubscript]
 
         hint, metadata = _unwrap(hint)
-        if any(isinstance(m, DiscriminatedUnionInfo) for m in metadata):
+        if any(isinstance(m, DiscriminatedMarker) for m in metadata):
             return False  # A removed member's values could not be validated
         config = getattr(hint, "model_config", None) or getattr(
             hint, "__pydantic_config__", {}
@@ -348,7 +355,7 @@ class FSStore(PersistableStoreBase):
         return adapter.dump_python(
             record,
             mode="python" if parquet else "json",
-            context={**context, STRUCT_LAYOUT: parquet},
+            context={**context, AS_STRUCT: parquet},
         )
 
     def _validate(
