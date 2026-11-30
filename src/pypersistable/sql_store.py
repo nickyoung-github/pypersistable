@@ -1,7 +1,7 @@
 """A store in a SQL database, using SQLAlchemy and Alembic: install pypersistable[sql]"""
 
 import datetime as dt
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields
 from hashlib import sha256
 from typing import Any
@@ -9,7 +9,7 @@ from typing import Any
 import pyarrow as pa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from orjson import Fragment, dumps
+from orjson import Fragment, dumps, loads
 from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 from sqlalchemy import (
@@ -169,9 +169,8 @@ class SQLStore(PersistableStoreBase):
         # Its password, if any, hidden
         return f"SQLStore({self.__engine.url.render_as_string()!r})"
 
-    @property
-    def _references_by_value(self) -> bool:
-        return False
+    def _ids(self, result: Any) -> tuple[str, Iterable[str]]:
+        return super()._ids(loads(result))
 
     def __table(self, typ: type[Persistable]) -> Table:
         if (table := self.__tables.get(typ)) is None:

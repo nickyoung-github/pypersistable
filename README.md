@@ -80,8 +80,9 @@ the type. `Reference` may also be optional or nested in containers, e.g. `tuple[
 A type may reference itself, e.g. `next: "Reference[Node] | None"`, but objects may not form a reference cycle:
 writing one raises a `ValueError`, as it could not be read back.
 
-When writing as JSON, you can force references to be serialised by value via the `by_reference` parameter of
-`Persistable.write`. Reading always resolves persisted references, loading them in one read per level of nesting.
+Reading always resolves persisted references, loading them in one read per level of nesting. Each object's record
+holds the ids of the objects it references, so they are loaded before it is validated: its `__post_init__` (or
+`model_post_init`) sees the referenced objects, as when it was first made.
 
 ### `DiscriminatedUnion`
 >`DiscriminatedUnion` works on all types, they do not need to be Persistable
@@ -124,8 +125,8 @@ Animals = DiscriminatedUnion[TypeRegistry().types_for_root(Path("Animals"))]
 `PersistableStore` is the interface of an object store, such as a database. `PersistableStoreBase` implements it
 over records, which its subclasses store and query. Each record holds the object's `_object_id`, its
 `_effective_time` and `_entry_time`, the `_host` and `_user` which wrote it, whether it is `_active` (not deleted),
-and the object itself, as `_data`. The fields are prefixed with `_` so that a store may hold them alongside the
-object's own fields.
+its `_references` (the ids of the objects it references) and the object itself, as `_data`. The fields are prefixed
+with `_` so that a store may hold them alongside the object's own fields.
 
 Two stores are provided: `FSStore`, below, and `SQLStore`, in a SQL database (see [SQL](#sql)).
 
@@ -310,7 +311,7 @@ The Parquet schema is generated from the type hints, with:
 - `tuple`, `set` and `frozenset` as lists, whose items must be of one type
 - `dict` as maps, whose keys must be scalar: composite ones, e.g. tuples, raise `UnsupportedTypeError`
 - `UUID` as strings
-- `Reference` as the referenced object's `object_id`, so `by_reference=False` is not supported
+- `Reference` as the referenced object's `object_id`
 - `DiscriminatedUnion` as a struct of a nullable field per member, named by its type specifier
 
 Parquet has no union type: other than `T | None`, unions must be a `Reference` (of `Persistable`) or a
@@ -358,8 +359,8 @@ store = SQLStore(
   created on its first write. Its columns are the record fields (its primary key `_object_id` and `_entry_time`), a
   column per field of the type, and `_nulls`, the fields which are `None`
 - Column types are from the fields' Arrow types, as for Parquet (also taking an `arrow_converter`), with nested
-  values (structs, collections and `DiscriminatedUnion`) as JSON (JSONB in PostgreSQL). So `by_reference=False` is
-  not supported. Fields of types with no Arrow type, e.g. unions other than `T | None`, are JSON too: giving one an
+  values (structs, collections and `DiscriminatedUnion`) as JSON (JSONB in PostgreSQL). Fields of types with no
+  Arrow type, e.g. unions other than `T | None`, are JSON too: giving one an
   Arrow type later (e.g. with `add_type`) changes its column's type, which is incompatible
 - Records are read as JSON, so, as for JSON, writing a `float` holding NaN or an infinity, or a `dict` with composite
   keys, raises a `ValueError`
