@@ -743,6 +743,13 @@ FIELD_TYPES = {
     "int_enum": (Size, Size.Large, {}),
     "literal": (Literal["a", "b"], "b", {}),
     "tuple": (tuple[str, ...], ("a", "b"), {}),
+    # Of given items, which may differ in type: in Parquet, a struct of them
+    "tuple_of_items": (tuple[int, str], (1, "a"), {}),
+    "tuples_of_items": (
+        dict[str, list[tuple[float, tuple[str, int] | None]]],
+        {"a": [(1.5, ("b", 2)), (2.5, None)]},
+        {},
+    ),
     "set": (set[int], {1, 2}, {}),
     "frozenset": (frozenset[str], frozenset({"a"}), {}),
     "uuid": (UUID, UUID(int=1), {}),
@@ -869,6 +876,7 @@ class HoldsParts(Identifiable):
     by_key: dict[str, Part]
     parts: list[Part]
     maybe: Part | None = None
+    pair: tuple[Part, int] | None = None
 
 
 @dataclass
@@ -877,6 +885,7 @@ class HoldsPartsAdded(Identifiable):
     by_key: dict[str, PartAdded]
     parts: list[PartAdded]
     maybe: PartAdded | None = None
+    pair: tuple[PartAdded, int] | None = None
 
 
 @dataclass
@@ -1030,14 +1039,22 @@ def parquet_warns(store_kind: str, match: str):
 
 
 def test_field_added_in_collections_defaults(store, redefine):
-    HoldsParts(name="old", by_key={"a": Part(1)}, parts=[Part(2)], maybe=Part(3)).write(
-        store
-    )
+    HoldsParts(
+        name="old",
+        by_key={"a": Part(1)},
+        parts=[Part(2)],
+        maybe=Part(3),
+        pair=(Part(4), 5),
+    ).write(store)
     redefine(HoldsParts, HoldsPartsAdded)
     HoldsPartsAdded(name="new", by_key={}, parts=[]).write(store)
 
     assert HoldsPartsAdded.read(store, name="old") == HoldsPartsAdded(
-        name="old", by_key={"a": PartAdded(1)}, parts=[PartAdded(2)], maybe=PartAdded(3)
+        name="old",
+        by_key={"a": PartAdded(1)},
+        parts=[PartAdded(2)],
+        maybe=PartAdded(3),
+        pair=(PartAdded(4), 5),
     )
 
 
@@ -1047,15 +1064,21 @@ def test_field_removed_in_collections_is_ignored(store, store_kind, redefine):
         by_key={"a": PartAdded(1, 1)},
         parts=[PartAdded(2, 2)],
         maybe=PartAdded(3, 3),
+        pair=(PartAdded(4, 4), 5),
     ).write(store)
     redefine(HoldsPartsAdded, HoldsParts)
     with parquet_warns(
-        store_kind, "ignoring _data.by_key.value.y, _data.parts.item.y, _data.maybe.y"
+        store_kind,
+        "ignoring _data.by_key.value.y, _data.parts.item.y, _data.maybe.y, _data.pair.0.y",
     ):
         HoldsParts(name="new", by_key={}, parts=[]).write(store)
 
     assert HoldsParts.read(store, name="old") == HoldsParts(
-        name="old", by_key={"a": Part(1)}, parts=[Part(2)], maybe=Part(3)
+        name="old",
+        by_key={"a": Part(1)},
+        parts=[Part(2)],
+        maybe=Part(3),
+        pair=(Part(4), 5),
     )
 
 

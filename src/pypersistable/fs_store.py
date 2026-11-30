@@ -17,7 +17,7 @@ from orjson import dumps, loads
 from pydantic import ValidationError
 from pydantic_addons import AS_STRUCT, DiscriminatedMarker, tag
 
-from .arrow import ArrowConverter, UnsupportedTypeError
+from .arrow import ArrowConverter, UnsupportedTypeError, holds_tuples, python_value
 from .persistable import Persistable
 from .persistable_id import PersistableId
 from .persistable_store_base import PersistableStoreBase, _check_json, _DataRecord
@@ -223,6 +223,8 @@ class FSStore(PersistableStoreBase):
                 hint = members[segment]
             elif get_origin(hint) in (dict, Mapping):
                 hint = get_args(hint)[segment == "value"]
+            elif get_origin(hint) is tuple and Ellipsis not in get_args(hint):
+                hint = get_args(hint)[int(segment)]  # Of given items: a struct of them
             elif get_origin(hint) is not None:
                 hint = get_args(hint)[0]  # A collection
             else:
@@ -316,10 +318,13 @@ class FSStore(PersistableStoreBase):
         records = pa.table(columns).cast(schema).to_pylist(maps_as_pydicts="strict")
 
         record_type = pa.struct(schema)
-        return [
+        records = [
             _drop_absent(r, record_type, self.__file_type(f))
             for r, f in zip(records, filenames, strict=True)
         ]
+        if holds_tuples(record_type):
+            records = [python_value(r, record_type) for r in records]
+        return records
 
     def _read(
         self,

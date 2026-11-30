@@ -9,6 +9,7 @@ import pytest
 from pydantic import BaseModel, NaiveDatetime
 
 from pypersistable import ArrowConverter, UnsupportedTypeError
+from pypersistable.arrow import holds_tuples, python_value
 
 
 @dataclass
@@ -49,7 +50,7 @@ def test_schema():
                     [("value", pa.decimal128(38, 18)), ("tags", pa.list_(pa.string()))]
                 ),
             ),
-            ("counts", pa.map_(pa.string(), pa.int64())),
+            ("counts", pa.map_(pa.string(), pa.int64(), keys_sorted=True)),
         ]
     )
 
@@ -144,12 +145,51 @@ def test_add_handler():
 @pytest.mark.parametrize(
     "hint",
     # Any is a class: TypeVar is not
-    [int | str, Literal["a", 1], tuple[int, str], dict, Any, Point, TypeVar("T")],
+    [int | str, Literal["a", 1], tuple[()], dict, Any, Point, TypeVar("T")],
     ids=str,
 )
 def test_unsupported_types_raise(hint):
     with pytest.raises(UnsupportedTypeError):
         ArrowConverter().arrow_type(hint)
+
+
+def test_tuple_of_given_items_is_a_struct():
+    """A field for each item, named by its position: as dataclass-native has one"""
+    converter = ArrowConverter()
+    pair = pa.struct([("0", pa.int64()), ("1", pa.string())])
+    assert converter.arrow_type(tuple[int, str]) == pair
+    assert converter.arrow_type(tuple[int]) == pa.struct([("0", pa.int64())])
+    # Not one of any number of items, which is a list
+    assert converter.arrow_type(tuple[int, ...]) == pa.list_(pa.int64())
+
+    hint = dict[str, list[tuple[int, str] | None]]
+    arrow_type = converter.arrow_type(hint)
+    assert holds_tuples(arrow_type) and holds_tuples(pa.struct([("a", pair)]))
+    assert not holds_tuples(converter.arrow_type(dict[str, list[int]]))
+    value = {"a": [(1, "x"), None]}
+    stored = converter.arrow_value(value, arrow_type)
+    assert stored == {"a": [{"0": 1, "1": "x"}, None]}
+    (read,) = pa.array([stored], arrow_type).to_pylist(maps_as_pydicts="strict")
+    assert python_value(read, arrow_type) == value
+    # A struct of a class is not a tuple's: nor are its fields which are absent made null
+    of_class = pa.struct([("x", pa.int64()), ("pair", pair)])
+    assert python_value({"pair": {"0": 1, "1": "x"}}, of_class) == {"pair": (1, "x")}
+
+
+def test_sets_and_dict_keys_are_in_ascending_order():
+    converter = ArrowConverter()
+    assert converter.arrow_type(dict[str, int]).keys_sorted
+    assert converter.arrow_value(
+        {"b": 1, "a": 2}, converter.arrow_type(dict[str, int])
+    ) == {"a": 2, "b": 1}
+    items = converter.arrow_value({3, 1, 2}, converter.arrow_type(set[int]))
+    assert items == [1, 2, 3]
+    frozen = converter.arrow_value(
+        frozenset({"b", "a"}), converter.arrow_type(frozenset[str])
+    )
+    assert frozen == ["a", "b"]
+    # A list is in its own order
+    assert converter.arrow_value([3, 1], converter.arrow_type(list[int])) == [3, 1]
 
 
 def test_arrow_schema_of_non_struct_raises():
