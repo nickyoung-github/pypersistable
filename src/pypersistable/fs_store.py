@@ -28,8 +28,6 @@ from .typed_cache import type_adapter
 if TYPE_CHECKING:
     import sqlalchemy as sa
 
-    from .query import Select
-
 
 def persistable_arrow_converter() -> ArrowConverter:
     """An ArrowConverter for Persistables, handling Reference and DiscriminatedUnion. Add handlers for your own types"""
@@ -356,7 +354,8 @@ class FSStore(PersistableStoreBase):
 
     def _query(
         self,
-        statement: "Select[Any]",
+        typ: type[Persistable],
+        conditions: "tuple[sa.ColumnElement[bool], ...]",
         effective_time: dt.datetime,
         entry_time: dt.datetime,
     ) -> list[str]:
@@ -405,7 +404,13 @@ class FSStore(PersistableStoreBase):
                 return column
 
             query = build(
-                statement, records, field, self.__arrow, effective_time, entry_time
+                typ,
+                conditions,
+                records,
+                field,
+                self.__arrow,
+                effective_time,
+                entry_time,
             )
             return [] if query is None else [i for (i,) in run(query).fetchall()]
 

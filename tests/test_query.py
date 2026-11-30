@@ -3,16 +3,18 @@
 # pyright: reportOptionalMemberAccess=false
 
 import datetime as dt
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
+from typing import Annotated, Any, cast
 
 import pytest
 import sqlalchemy as sa
 from models import registry
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pypersistable import (
+    DiscriminatedUnion,
     Identifiable,
     IdField,
     PersistableStoreBase,
@@ -20,7 +22,7 @@ from pypersistable import (
     UnsupportedTypeError,
     ValidatingDataclassMeta,
 )
-from pypersistable.query import FieldColumn, col, select
+from pypersistable.query import FieldColumn, col, columns, select
 
 
 class Sector(StrEnum):
@@ -43,6 +45,7 @@ class QParty(Identifiable):
     rating: int = 3
     sector: Sector = Sector.BANK
     limit: Decimal = Decimal(0)
+    score: Annotated[int, Field(ge=0)] = 0
     since: dt.datetime | None = None
     address: QAddress | None = None
     parent: "Reference[QParty] | None" = None
@@ -86,8 +89,40 @@ class QUnregistered(Identifiable):
     value: int = 5
 
 
-for _typ in (QParty, QBroker, QTrade, QModel, QSlots, QValidating):
+@dataclass(frozen=True, kw_only=True)
+class QDog:
+    name: str
+    bark: str = "woof"
+    size: int = 1
+
+
+@dataclass(frozen=True, kw_only=True)
+class QCat:
+    name: str
+    lives: int = 9
+    size: str = "small"
+
+
+@dataclass(frozen=True, kw_only=True)
+class QKennel(Identifiable):
+    key: IdField[str]
+    pet: DiscriminatedUnion[QDog, QCat, int] | None = None
+    owner: Reference[QParty | QBroker] | None = None
+    tags: tuple[str, ...] = ()
+    pair: tuple[int, str] | None = None
+    by_name: dict[str, int] | None = None
+
+
+for _typ in (QParty, QBroker, QTrade, QModel, QSlots, QValidating, QKennel):
     registry.register(_typ.__name__, _typ)
+
+# Stand-ins for the classes, whose attributes are the query columns of their fields
+party, trade, model, kennel = (
+    columns(QParty),
+    columns(QTrade),
+    columns(QModel),
+    columns(QKennel),
+)
 
 T0 = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
 BE = QParty(
@@ -127,46 +162,46 @@ def test_all(db):
 @pytest.mark.parametrize(
     ("condition", "expected"),
     [
-        (lambda: QParty.country == "USA", {"USCo"}),
-        (lambda: QParty.country != "USA", {"Belgo", "UKCo"}),
-        (lambda: col(QParty.country).in_(["USA", "UK"]), {"USCo", "UKCo"}),
-        (lambda: col(QParty.country).in_([]), set()),
-        (lambda: col(QParty.country).startswith("U"), {"USCo", "UKCo"}),
-        (lambda: QParty.rating > 3, {"USCo"}),
-        (lambda: col(QParty.rating).between(1, 3), {"Belgo", "UKCo"}),
-        (lambda: QParty.name == "Belgo", {"Belgo"}),  # An id field
-        (lambda: QParty.sector == Sector.FUND, {"USCo"}),
-        (lambda: QParty.limit == Decimal("2.5"), {"Belgo"}),
+        (lambda: party.country == "USA", {"USCo"}),
+        (lambda: party.country != "USA", {"Belgo", "UKCo"}),
+        (lambda: col(party.country).in_(["USA", "UK"]), {"USCo", "UKCo"}),
+        (lambda: col(party.country).in_([]), set()),
+        (lambda: col(party.country).startswith("U"), {"USCo", "UKCo"}),
+        (lambda: party.rating > 3, {"USCo"}),
+        (lambda: col(party.rating).between(1, 3), {"Belgo", "UKCo"}),
+        (lambda: party.name == "Belgo", {"Belgo"}),  # An id field
+        (lambda: party.sector == Sector.FUND, {"USCo"}),
+        (lambda: party.limit == Decimal("2.5"), {"Belgo"}),
         # At the same instant, in another time zone
         (
             lambda: (
-                QParty.since
+                party.since
                 == T0.astimezone(dt.timezone(dt.timedelta(hours=5)))
             ),
             {"Belgo"},
         ),
-        (lambda: col(QParty.since).is_(None), {"USCo", "UKCo"}),
-        (lambda: (QParty.country == "USA") | (QParty.rating == 3), {"Belgo", "USCo", "UKCo"}),
-        (lambda: sa.or_(col(QParty.country == "UK"), col(QParty.rating > 3)), {"USCo", "UKCo"}),
-        (lambda: ~col(QParty.country == "UK"), {"Belgo", "USCo"}),
+        (lambda: col(party.since).is_(None), {"USCo", "UKCo"}),
+        (lambda: (party.country == "USA") | (party.rating == 3), {"Belgo", "USCo", "UKCo"}),
+        (lambda: sa.or_(col(party.country == "UK"), col(party.rating > 3)), {"USCo", "UKCo"}),
+        (lambda: ~col(party.country == "UK"), {"Belgo", "USCo"}),
         # Of an embedded object
-        (lambda: QParty.address.country == "Belgium", {"Belgo"}),
-        (lambda: QParty.address.floor == 2, {"Belgo"}),
-        (lambda: col(QParty.address.floor).is_(None), {"USCo", "UKCo"}),
-        (lambda: col(QParty.address).is_(None), {"USCo"}),
-        (lambda: col(QParty.address).is_not(None), {"Belgo", "UKCo"}),
+        (lambda: party.address.country == "Belgium", {"Belgo"}),
+        (lambda: party.address.floor == 2, {"Belgo"}),
+        (lambda: col(party.address.floor).is_(None), {"USCo", "UKCo"}),
+        (lambda: col(party.address).is_(None), {"USCo"}),
+        (lambda: col(party.address).is_not(None), {"Belgo", "UKCo"}),
         # A reference
-        (lambda: QParty.parent == BE, {"USCo"}),
-        (lambda: QParty.parent == BE.object_id, {"USCo"}),
-        (lambda: QParty.parent != BE, {"UKCo"}),  # Not Belgo, which has none
-        (lambda: col(QParty.parent).in_([BE, US]), {"USCo", "UKCo"}),
-        (lambda: col(QParty.parent).in_([BE, None]), {"USCo"}),
-        (lambda: col(QParty.parent).is_(None), {"Belgo"}),
+        (lambda: party.parent == BE, {"USCo"}),
+        (lambda: party.parent == BE.object_id, {"USCo"}),
+        (lambda: party.parent != BE, {"UKCo"}),  # Not Belgo, which has none
+        (lambda: col(party.parent).in_([BE, US]), {"USCo", "UKCo"}),
+        (lambda: col(party.parent).in_([BE, None]), {"USCo"}),
+        (lambda: col(party.parent).is_(None), {"Belgo"}),
         # Of a referenced object
-        (lambda: QParty.parent.country == "Belgium", {"USCo"}),
-        (lambda: QParty.parent.parent.country == "Belgium", {"UKCo"}),
-        (lambda: QParty.parent.address.city == "Ghent", {"USCo"}),
-        (lambda: col(QParty.parent.rating).is_(None), {"Belgo"}),
+        (lambda: party.parent.country == "Belgium", {"USCo"}),
+        (lambda: party.parent.parent.country == "Belgium", {"UKCo"}),
+        (lambda: party.parent.address.city == "Ghent", {"USCo"}),
+        (lambda: col(party.parent.rating).is_(None), {"Belgo"}),
     ],
 )  # fmt: skip
 def test_where(db, condition, expected):
@@ -176,16 +211,16 @@ def test_where(db, condition, expected):
 @pytest.mark.parametrize(
     ("condition", "expected"),
     [
-        (lambda: QTrade.party.country == "USA", {"T1"}),
-        (lambda: QTrade.party.parent.country == "Belgium", {"T1"}),
-        (lambda: QTrade.party.parent.parent.country == "Belgium", {"T2"}),
-        (lambda: (QTrade.party.parent.country == "Belgium") | (QTrade.notional > 25), {"T1", "T3"}),
-        (lambda: QTrade.party.parent == BE, {"T1"}),
+        (lambda: trade.party.country == "USA", {"T1"}),
+        (lambda: trade.party.parent.country == "Belgium", {"T1"}),
+        (lambda: trade.party.parent.parent.country == "Belgium", {"T2"}),
+        (lambda: (trade.party.parent.country == "Belgium") | (trade.notional > 25), {"T1", "T3"}),
+        (lambda: trade.party.parent == BE, {"T1"}),
         # Following a reference once
-        (lambda: sa.and_(col(QTrade.party.country == "USA"), col(QTrade.party.rating == 5)), {"T1"}),
+        (lambda: sa.and_(col(trade.party.country == "USA"), col(trade.party.rating == 5)), {"T1"}),
         # None of its type are persisted
-        (lambda: QTrade.broker.name == "Brokers", set()),
-        (lambda: col(QTrade.broker.name).is_(None), {"T1", "T2", "T3"}),
+        (lambda: trade.broker.name == "Brokers", set()),
+        (lambda: col(trade.broker.name).is_(None), {"T1", "T2", "T3"}),
     ],
 )  # fmt: skip
 def test_where_through_references(db, condition, expected):
@@ -193,42 +228,42 @@ def test_where_through_references(db, condition, expected):
 
 
 def test_conditions_are_all_met(db):
-    query = select(QParty).where(QParty.rating == 3).where(QParty.country == "UK")
+    query = select(QParty).where(party.rating == 3).where(party.country == "UK")
     assert names(db.exec(query)) == {"UKCo"}
-    assert names(db.exec(select(QParty).where(QParty.rating == 3, QParty.country == "UK"))) == {"UKCo"}  # fmt: skip
+    assert names(db.exec(select(QParty).where(party.rating == 3, party.country == "UK"))) == {"UKCo"}  # fmt: skip
 
 
 def test_objects_are_as_read(db):
-    (trade,) = db.exec(select(QTrade).where(QTrade.trade_id == "T2"))
-    assert trade == T2
-    assert trade.party.parent.parent == BE
-    assert trade.object_entry_time is not None
+    (found,) = db.exec(select(QTrade).where(trade.trade_id == "T2"))
+    assert found == T2
+    assert found.party.parent.parent == BE
+    assert found.object_entry_time is not None
 
 
 def test_nothing_persisted(store, store_kind):
     if store_kind == "Json":
         pytest.skip("Not supported")
-    assert store.exec(select(QParty).where(QParty.country == "USA")) == []
+    assert store.exec(select(QParty).where(party.country == "USA")) == []
 
 
 def test_latest_versions(db):
     moved = QParty(name="USCo", country="Canada", rating=5, parent=BE)
     moved.write(db)
     # Not as it was
-    assert db.exec(select(QParty).where(QParty.country == "USA")) == []
-    assert db.exec(select(QParty).where(QParty.country == "Canada")) == [moved]
+    assert db.exec(select(QParty).where(party.country == "USA")) == []
+    assert db.exec(select(QParty).where(party.country == "Canada")) == [moved]
     # Nor as the object referenced was
-    assert db.exec(select(QTrade).where(QTrade.party.country == "USA")) == []
-    assert names(db.exec(select(QTrade).where(QTrade.party.country == "Canada"))) == {"T1"}  # fmt: skip
+    assert db.exec(select(QTrade).where(trade.party.country == "USA")) == []
+    assert names(db.exec(select(QTrade).where(trade.party.country == "Canada"))) == {"T1"}  # fmt: skip
 
 
 def test_as_of(db):
     before = dt.datetime.now(dt.UTC)
     QParty(name="USCo", country="Canada", parent=BE).write(db)
-    usa = select(QParty).where(QParty.country == "USA")
+    usa = select(QParty).where(party.country == "USA")
     assert db.exec(usa, entry_time=before) == [US]
     assert db.exec(usa, effective_time=before) == [US]
-    trades = select(QTrade).where(QTrade.party.country == "USA")
+    trades = select(QTrade).where(trade.party.country == "USA")
     assert db.exec(trades, entry_time=before) == [T1]
     assert db.exec(select(QParty), entry_time=T0) == []
 
@@ -237,7 +272,7 @@ def test_deleted(db):
     UK.del_(db)
     assert names(db.exec(select(QParty))) == {"Belgo", "USCo"}
     # Though referenced objects may be, as read resolves them
-    assert db.exec(select(QTrade).where(QTrade.party.country == "UK")) == [T2]
+    assert db.exec(select(QTrade).where(trade.party.country == "UK")) == [T2]
 
 
 def test_field_added_since_written(db, redefine):
@@ -248,11 +283,11 @@ def test_field_added_since_written(db, redefine):
         region: str = "EMEA"
         address: QAddress | None = None
 
-    Grown._registered()  # As registering it would
     redefine(QParty, Grown)
+    grown = columns(Grown)
     # Not persisted, so null, though read as its default
-    assert db.exec(select(Grown).where(Grown.region == "EMEA")) == []
-    assert len(db.exec(select(Grown).where(col(Grown.region).is_(None)))) == 3
+    assert db.exec(select(Grown).where(grown.region == "EMEA")) == []
+    assert len(db.exec(select(Grown).where(col(grown.region).is_(None)))) == 3
 
 
 def test_models_slots_and_validating_dataclasses(db):
@@ -266,23 +301,170 @@ def test_models_slots_and_validating_dataclasses(db):
     ]
     db.write(objects)
     for typ in (QModel, QSlots, QValidating):
-        (found,) = db.exec(select(typ).where(typ.value > 3))
+        # By a function, which is given the stand-in
+        (found,) = db.exec(select(typ).where(lambda its: its.value > 3))
         assert (found.key, found.value) == ("b", 5)
-    assert [m.key for m in db.exec(select(QModel).where(QModel.party.country == "USA"))] == ["a"]  # fmt: skip
+    assert [m.key for m in db.exec(select(QModel).where(model.party.country == "USA"))] == ["a"]  # fmt: skip
 
-    # A reference to one of several types has no fields, but compares
-    assert [m.key for m in db.exec(select(QModel).where(QModel.either == US))] == ["a"]
-    assert db.exec(select(QModel).where(QModel.either == BE)) == []
 
-    # Their instances are unchanged
+def test_stand_in_as_an_attribute_of_the_class(db):
+    assert names(db.exec(select(QParty).where(QParty.c.country == "USA"))) == {"USCo"}
+    assert names(db.exec(select(QTrade).where(QTrade.c.party.parent == BE))) == {"T1"}
+    # Of a model too, and of a class with slots
+    db.write([QModel(key="a", party=US), QSlots(key="s", value=1)])
+    assert [m.key for m in db.exec(select(QModel).where(QModel.c.party.country == "USA"))] == ["a"]  # fmt: skip
+    assert [s.key for s in db.exec(select(QSlots).where(QSlots.c.value == 1))] == ["s"]
+
+    # A field named c is not given it as its default: and is the field, of an object
+    @dataclass(frozen=True, kw_only=True)
+    class Named(Identifiable):
+        key: IdField[str]
+        c: int
+
+    class NamedModel(Identifiable, BaseModel):
+        key: IdField[str]
+        c: int
+
+    for typ in (Named, NamedModel):
+        with pytest.raises((TypeError, ValueError), match="c"):
+            typ(key="k")  # pyright: ignore[reportCallIssue]
+        assert typ(key="k", c=5).c == 5
+    # To type checkers, c is then the field
+    assert isinstance(cast(Any, Named.c).key, FieldColumn)
+
+    @dataclass(frozen=True, kw_only=True)
+    class Defaulted(Identifiable):
+        key: IdField[str]
+        c: int = 5
+
+    # With a default, the class's attribute is that: its stand-in is from columns
+    assert Defaulted.c == 5 and isinstance(columns(Defaulted).c, FieldColumn)
+
+
+def test_classes_are_as_they_were():
+    # A class's own attribute for a field is its default, if it has one: not a column
+    assert QParty.rating == 3 and not hasattr(QParty, "country")
+    assert not hasattr(QModel, "value")
     slots = QSlots(key="c")
     slots.value = 7
     assert slots.value == 7
-    validating = QValidating(key="c")
-    with pytest.raises(ValueError, match="valid integer"):
-        validating.value = "x"  # pyright: ignore[reportAttributeAccessIssue]
-    del validating.value
-    assert validating.value == 5  # Its default
+
+
+def test_fields_which_hold_any_of_several_classes(db):
+    """A DiscriminatedUnion, and a Reference to a union: with the fields of them all"""
+    db.write(
+        [
+            QKennel(key="dog", pet=QDog(name="Rex"), owner=US),
+            QKennel(
+                key="cat", pet=QCat(name="Tom", lives=7), owner=QBroker(name="USCo")
+            ),
+            QKennel(key="number", pet=3, owner=BE),
+            QKennel(key="none"),
+        ]
+    )
+
+    def keys(*conditions) -> set[str]:
+        return {k.key for k in db.exec(select(QKennel).where(*conditions))}
+
+    # To type checkers, a field is of the union: which has only the fields each of its classes has
+    pet, owner = cast(Any, kennel.pet), cast(Any, kennel.owner)
+    # A field which each of the classes has
+    assert keys(pet.name == "Rex") == {"dog"}
+    assert keys(pet.name.in_(["Rex", "Tom"])) == {"dog", "cat"}
+    # And one which only one of them has: null of the others
+    assert keys(pet.lives < 9) == {"cat"}
+    assert keys(pet.bark == "woof") == {"dog"}
+    assert keys(pet.bark.is_(None)) == {"cat", "number", "none"}
+    assert keys(pet.is_(None)) == {"none"}
+    # Through a Reference, to the class of whichever is referenced
+    assert keys(owner.name == "USCo") == {"dog", "cat"}
+    assert keys(owner.country == "USA") == {"dog"}
+    assert keys(owner.parent.country == "Belgium") == {"dog"}
+    assert keys(owner == BE) == {"number"}
+    assert keys(lambda k: k.owner.name == "Belgo", lambda k: k.key == "dog") == set()
+
+    # A field of the same name is to be of one type in them all
+    with pytest.raises(TypeError, match="pet.size is of another type in each"):
+        keys(pet.size == 1)
+    # And what holds no object is a column, of no fields
+    assert isinstance(kennel.tags, FieldColumn)
+    with pytest.raises(TypeError, match="pet is an embedded QDog | QCat"):
+        select(QKennel).where(kennel.pet == QDog(name="Rex"))
+    with pytest.raises(AttributeError, match="QDog | QCat has no field 'wings'"):
+        _ = pet.wings
+
+
+def test_decimals_compare_as_numbers(db):
+    """In SQLite too, which holds them as text: in which 10 is before 9, and 2.50 is not 2.5"""
+    limits = {"two": "2.50", "nine": "9.999999999999999999", "ten": "10", "less": "-3"}
+    db.write(
+        [
+            QParty(name=name, country="x", limit=Decimal(limit))
+            for name, limit in limits.items()
+        ]
+    )
+
+    def found(condition) -> set[str]:
+        parties = db.exec(select(QParty).where(QParty.c.country == "x", condition))
+        return {p.name for p in parties}
+
+    limit = col(QParty.c.limit)
+    assert found(limit > Decimal(3)) == {"nine", "ten"}
+    assert found(limit < Decimal(9)) == {"two", "less"}
+    assert found(limit >= Decimal("10.000000000000000000")) == {"ten"}
+    assert found(limit.between(Decimal(-3), Decimal("2.5"))) == {"two", "less"}
+    assert found(limit == Decimal("2.5")) == {"two"}
+    assert found(limit.in_([Decimal("10.0"), Decimal("-3.00")])) == {"ten", "less"}
+    # And with a number which is not a Decimal
+    assert found(limit > 9.5) == {"nine", "ten"}
+
+
+def test_values_are_to_be_of_the_fields_type(db):
+    """As pydantic validates one: so that no store finds nothing, or fails as its database does"""
+    for condition, message in (
+        (
+            lambda: QParty.c.rating == "x",
+            "Cannot compare 'x' with rating: Input should be a valid integer",
+        ),
+        (lambda: col(QParty.c.rating).in_([3, "x"]), "Cannot compare 'x' with rating"),
+        (lambda: col(QParty.c.since) > "yesterday", "with since"),
+        (lambda: QParty.c.sector == "farm", "with sector"),
+        (lambda: QTrade.c.party.rating > 2.5, "with party.rating"),
+    ):
+        with pytest.raises(TypeError, match=message):
+            db.exec(select(QTrade if "party" in message else QParty).where(condition()))
+    # What pydantic makes one of is one: and it need not meet what constrains the field
+    assert names(db.exec(select(QParty).where(QParty.c.rating == "5"))) == {"USCo"}
+    assert names(db.exec(select(QParty).where(QParty.c.sector == "fund"))) == {"USCo"}
+    assert names(db.exec(select(QParty).where(col(QParty.c.since) >= "2026-01-01T00:00:00Z"))) == {"Belgo"}  # fmt: skip
+    assert names(db.exec(select(QParty).where(QParty.c.score > -1))) == {"Belgo", "USCo", "UKCo"}  # fmt: skip
+
+
+def test_collections_compare_whole(db):
+    """As each store holds them: SQLStore as JSON, in which a tuple of given items is a list"""
+    held = QKennel(key="a", tags=("b", "a"), pair=(1, "x"), by_name={"b": 1, "a": 2})
+    db.write([held, QKennel(key="b", tags=("a",), pair=(2, "x"), by_name={"a": 2})])
+    for condition in (
+        kennel.tags == ("b", "a"),
+        kennel.pair == (1, "x"),
+        kennel.by_name == {"b": 1, "a": 2},
+    ):
+        assert db.exec(select(QKennel).where(condition)) == [held]
+    assert db.exec(select(QKennel).where(kennel.pair == (1, "y"))) == []
+
+
+def test_objects_of_any_of_several_classes(db):
+    QBroker(name="USCo").write(db)
+    both = columns(QParty, QBroker)
+    found = db.exec(select(QParty, QBroker).where(both.name == "USCo"))
+    assert sorted(type(o).__name__ for o in found) == ["QBroker", "QParty"]
+    assert len(db.exec(select(QParty, QBroker))) == 4
+    # A field which only one of them has is null of the other
+    rated = select(QParty, QBroker).where(lambda either: cast(Any, either).rating == 5)
+    assert db.exec(rated) == [US]
+    # And a stand-in is for the classes selected
+    with pytest.raises(TypeError, match="QParty.country is not a field of QBroker"):
+        db.exec(select(QParty, QBroker).where(party.country == "USA"))
 
 
 def test_json_is_not_supported(store, store_kind):
@@ -293,7 +475,7 @@ def test_json_is_not_supported(store, store_kind):
 
 
 def test_embedded_types_sql_cannot_compare(db, store_kind):
-    query = select(QParty).where(QParty.address.opened == dt.date(2020, 1, 1))
+    query = select(QParty).where(party.address.opened == dt.date(2020, 1, 1))
     if store_kind == "Parquet":
         assert names(db.exec(query)) == {"Belgo"}
     else:
@@ -302,47 +484,24 @@ def test_embedded_types_sql_cannot_compare(db, store_kind):
 
 
 def test_not_conditions():
+    # A class's own attribute for a field is not a column: but its default, if it has one
     with pytest.raises(TypeError, match="Not a condition"):
         select(QUnregistered).where(QUnregistered.value == 5)
     with pytest.raises(TypeError, match="embedded QAddress"):
-        select(QParty).where(QParty.address == BE.address)
+        select(QParty).where(party.address == BE.address)
+    with pytest.raises(TypeError, match="not the objects"):
+        select(QParty).where(party == BE)
     with pytest.raises(AttributeError, match="QParty has no field 'nme'"):
-        _ = QTrade.party.nme  # pyright: ignore[reportAttributeAccessIssue]
+        _ = trade.party.nme  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_field_of_another_class(db):
     with pytest.raises(TypeError, match="QParty.country is not a field of QTrade"):
-        db.exec(select(QTrade).where(QParty.country == "USA"))
+        db.exec(select(QTrade).where(party.country == "USA"))
     with pytest.raises(TypeError, match="embedded QAddress"):
-        db.exec(select(QParty).where(col(QParty.address).is_(BE.address)))
+        db.exec(select(QParty).where(col(party.address).is_(BE.address)))
 
 
 def test_stores_not_supporting_queries():
     with pytest.raises(NotImplementedError, match="does not support queries"):
         PersistableStoreBase().exec(select(QParty))
-
-
-def test_registered_again():
-    QParty._registered()  # As is a type registered as an EntryPoint, whenever loaded
-    assert isinstance(QParty.country, FieldColumn)
-    assert US.country == "USA"
-
-
-def test_classes_until_registered():
-    # As their defaults, as dataclass takes the attributes of a class it is making to be
-    assert QUnregistered.value == 5
-    assert not hasattr(QUnregistered, "key")
-
-    @dataclass(frozen=True, kw_only=True)
-    class Sub(QParty):
-        rating: int  # pyright: ignore[reportGeneralTypeIssues]
-        extra: int = field(default=1)
-
-    assert Sub.rating == 3  # pyright: ignore[reportAttributeAccessIssue]
-    assert Sub(name="s", country="c").rating == 3
-
-    class SubModel(QModel):
-        extra: int = 1
-
-    assert SubModel(key="k").value == 5
-    assert not hasattr(SubModel, "value")

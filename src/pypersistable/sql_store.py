@@ -3,6 +3,7 @@
 import datetime as dt
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields
+from decimal import Decimal
 from hashlib import sha256
 from typing import Any
 
@@ -36,6 +37,7 @@ from sqlalchemy import (
     Table,
     Text,
     Time,
+    event,
     func,
     insert,
     inspect,
@@ -43,6 +45,7 @@ from sqlalchemy import (
     or_,
     select,
     tuple_,
+    type_coerce,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -61,8 +64,7 @@ from .persistable_store_base import (
     _check_json,
     _DataRecord,
 )
-from .query import Select as Query
-from .query import build
+from .query import Member, build
 from .reference import RESOLVER, ReferenceResolver
 from .type_registry import TypeRegistry
 from .typed_cache import type_adapter
@@ -91,8 +93,23 @@ class _UTCDateTime(TypeDecorator):
         return value
 
 
+# The collation by which SQLite compares Decimals, which it holds as text
+_DECIMALS = "pypersistable_decimals"
+
+
+def _compare_decimals(first: str, second: str) -> int:
+    a, b = Decimal(first), Decimal(second)
+    return (a > b) - (a < b)
+
+
+def _collate_decimals(connection: Any, *_: Any):
+    # Each time one is taken from the pool, as it may have been made before the store was
+    connection.create_collation(_DECIMALS, _compare_decimals)
+
+
 class _DecimalText(TypeDecorator):
-    """A Decimal, as text: SQLite stores numerics as floats, losing precision"""
+    """A Decimal, as text: SQLite stores numerics as floats, losing precision. So it is compared as text, but in a
+    query, which compares it by _DECIMALS"""
 
     impl = String
     cache_ok = True
@@ -156,6 +173,8 @@ class SQLStore(PersistableStoreBase):
         """
         super().__init__(require_load_of_existing)
         self.__engine = engine
+        if self.__sqlite and not event.contains(engine, "checkout", _collate_decimals):
+            event.listen(engine, "checkout", _collate_decimals)
         self.__schema = schema
         self.__arrow = arrow_converter or persistable_arrow_converter()
         self.__latest = Table(
@@ -207,6 +226,10 @@ class SQLStore(PersistableStoreBase):
                 name, MetaData(schema=self.__schema), *columns, Column(_NULLS, _JSON)
             )
         return table
+
+    @property
+    def __sqlite(self) -> bool:
+        return self.__engine.dialect.name == "sqlite"
 
     def __arrow_type(self, hint: Any) -> pa.DataType | None:
         """hint's arrow type, else None, e.g. for a union of other than T | None: stored as JSON"""
@@ -340,7 +363,8 @@ class SQLStore(PersistableStoreBase):
 
     def _query(
         self,
-        statement: Query[Any],
+        typ: type[Persistable],
+        conditions: tuple[ColumnElement[bool], ...],
         effective_time: dt.datetime,
         entry_time: dt.datetime,
     ) -> list[str]:
@@ -354,7 +378,8 @@ class SQLStore(PersistableStoreBase):
                 return select(*(c for c in columns if c.name in persisted)).subquery()
 
             query = build(
-                statement,
+                typ,
+                conditions,
                 records,
                 self.__field,
                 self.__arrow,
@@ -369,11 +394,16 @@ class SQLStore(PersistableStoreBase):
         if (column := records.c.get(path[0])) is None:
             return null()  # Added since any was written
         if len(path) == 1:
+            arrow_type = self.__arrow_type(hint)
+            if self.__sqlite and arrow_type and pa.types.is_decimal(arrow_type):
+                # As the numbers they are: as text, 10 is before 9, and 2.50 is not 2.5
+                return type_coerce(column, _DecimalText()).collate(_DECIMALS)
             return column
 
-        # Of an embedded object, held as JSON, in which only these are as they are compared
+        # Of an embedded object, held as JSON, in which only these are as they are compared. That of a member of a
+        # DiscriminatedUnion is its value, whichever it is of
         for name in path[1:]:
-            column = column[name]
+            column = column["v" if isinstance(name, Member) else name]
         arrow_type = self.__arrow_type(hint)
         for is_type, as_type in (
             (pa.types.is_string, "as_string"),

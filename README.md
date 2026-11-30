@@ -241,40 +241,63 @@ loaded = store.read([best_boy.object_id, blofeld.object_id])
 
 ### Querying
 `PersistableStore.exec` reads the objects of a type meeting conditions on their fields, given with `select` (in
-`pypersistable.query`: install `pypersistable[sql]`). Registering a class makes its fields, as attributes of the
-class, its query columns. They are SQLAlchemy's, so conditions are written, and combined, with its operators:
+`pypersistable.query`: install `pypersistable[sql]`). A class's attribute `c` is a stand-in for it, whose attributes
+are the query columns of its fields. They are SQLAlchemy's, so conditions are written, and combined, with its
+operators:
 
 ```python
-from pypersistable.query import col, select
+from pypersistable.query import col, columns, select
 
-store.exec(select(Address).where(Address.postcode == "HV1 1ZZ", Address.town == ""))
-store.exec(select(Customer).where(col(Customer.name).startswith("Blofeld")))
+store.exec(select(Address).where(Address.c.postcode == "HV1 1ZZ", Address.c.town == ""))
+store.exec(select(Customer).where(col(Customer.c.name).startswith("Blofeld")))
 # By the fields of the objects which fields hold, embedded or by Reference, to any depth
-store.exec(select(Customer).where(Customer.address.country == Country.Krakatoa))
+store.exec(select(Customer).where(Customer.c.address.country == Country.Krakatoa))
 # By a referenced object itself, or its id
-store.exec(select(Customer).where(Customer.address == lair))
+store.exec(select(Customer).where(Customer.c.address == lair))
+# Or by a function, which is given the stand-in
+store.exec(select(Customer).where(lambda c: c.address.country == Country.Krakatoa))
 ```
+
+The class's fields are as they were: `Customer.name` is not a column, but the field's default, if it has one.
+`columns(Customer)` gives the stand-in too: as is needed for a class with a field named `c` which has a default,
+whose attribute `c` is that, and for a stand-in for several classes.
 
 An object is found if its latest version meets the conditions, as do the latest versions of the objects it
 references, as of the `effective_time` and `entry_time` passed to `exec`, as for reads. Deleted objects are not
-found, though deleted objects referenced are followed, as reads resolve them.
+found, though deleted objects referenced are followed, as reads resolve them. The objects found are in no order.
 
-To type checkers, a class's field is of its type, not a column: they check field names, also of the objects held,
-but take a condition to be a `bool` and know none of a column's methods. `col` casts a field or condition to a column,
-e.g. `col(Customer.name).in_(names)` or `~col(Address.town == "")`. They also reject the fields of an object which may be
-`None`, e.g. of `Reference[Customer] | None`: `typing.cast` it, or disable the check (pyright's
-`reportOptionalMemberAccess`).
+A value compared with a field is to be of the field's type, or what pydantic makes one of, as `"2026-01-02"` is a
+date: else a `TypeError` is raised. It need not meet what constrains the field, such as `Field(ge=0)`.
+
+A field may hold an object of any of several classes: a `DiscriminatedUnion`, or a `Reference` to a union. It has
+the fields of them all, and one which only some of them have is null of the others. A field of the same name is
+to be of the same type in each. Objects of several classes are selected likewise, each meeting the conditions:
+
+```python
+# pet: DiscriminatedUnion[Dog, Cat]
+store.exec(select(Kennel).where(Kennel.c.pet.name == "Rex"))
+store.exec(select(Dog, Cat).where(lambda animal: animal.name == "Rex"))
+animal = columns(Dog, Cat)
+store.exec(select(Dog, Cat).where(animal.name == "Rex"))
+```
+
+To type checkers, the stand-in is the class, and its field is of its type, not a column: they check field names,
+also of the objects held, but take a condition to be a `bool` and know none of a column's methods. `col` casts a
+field or condition to a column, e.g. `col(Customer.c.name).in_(names)` or `~col(Address.c.town == "")`. They also reject
+the fields of an object which may be `None`, e.g. of `Reference[Customer] | None`, and a field which not every
+class of a union has: `typing.cast` it, or disable the check (pyright's `reportOptionalMemberAccess` and
+`reportAttributeAccessIssue`).
 
 Queries are supported by `SQLStore` and, for Parquet, `FSStore`, which build the same query: SQLAlchemy generates
 the SQL. Note:
-- A class's attribute for a field is its query column only once it is registered: until then, and for unregistered
-  subclasses, it is the field's default, if any. Redefining a field in a subclass of a registered `BaseModel` makes
-  pydantic warn that it shadows an attribute
 - A field added since an object was written is null in it, not its default as read
-- Only objects of the type itself are found, or followed by reference: not those of its subclasses
-- Fields holding collections, `DiscriminatedUnion`s or references to several types have no fields to query by
+- Only objects of the type itself are found, or followed by reference: not those of its subclasses. Name each
+  class which may be held, in a union
+- Fields holding collections have no fields to query by, nor do the members of a `DiscriminatedUnion` which are not
+  classes
 - In `SQLStore`, embedded objects are JSON: of their fields, only strings (and string enums), integers, floats and
-  booleans can be compared. In SQLite, `Decimal`s are text, so are ordered as text
+  booleans can be compared. In SQLite, a collection is compared as the text of its JSON: so a `dict` is equal only
+  to one with its keys in the same order
 
 ### Deleting
 `Persistable.del_` (or `PersistableStore.delete`) marks objects deleted, as of an optional `effective_time`, by writing

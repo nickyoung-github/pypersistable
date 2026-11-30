@@ -1,11 +1,8 @@
 import datetime as dt
 from collections.abc import Coroutine
 from contextvars import ContextVar
-from dataclasses import MISSING, InitVar, fields, is_dataclass, make_dataclass
-from functools import cache
+from dataclasses import InitVar, fields, make_dataclass
 from hashlib import sha512
-from importlib.util import find_spec
-from inspect import getattr_static, isdatadescriptor
 from typing import (
     Annotated,
     Any,
@@ -18,7 +15,6 @@ from typing import (
     get_type_hints,
     overload,
 )
-from weakref import WeakSet
 
 from orjson import OPT_SORT_KEYS, dumps
 from pydantic import (
@@ -47,68 +43,25 @@ _ID_ONLY = "id_only"
 _COMPUTING_IDS: ContextVar[tuple[Any, ...]] = ContextVar("_COMPUTING_IDS", default=())
 
 
-# The registered classes: their fields are, as attributes of the class, their query columns (see query)
-_QUERYABLE: WeakSet[type] = WeakSet()
+class _Columns:
+    """A class's stand-in for queries, as its attribute c: see query.columns"""
 
+    def __get__[T](self, obj: Any, owner: type[T]) -> type[T]:
+        # Not of a class which is still being made: dataclass and pydantic take an attribute of the name of a field,
+        # as one named c would have this, to be the field's default
+        if not {"__dataclass_fields__", "__pydantic_fields__"} & vars(owner).keys():
+            raise AttributeError("c")
+        from .query import columns  # Lazily: it needs sqlalchemy
 
-class _QueryField:
-    """Replaces a registered class's attribute for a field, behaving as it, but for the class itself, for which it is
-    the field's query column. Not for its subclasses until they are registered: e.g. dataclass takes the attribute of
-    a class it is making to be the field's default"""
-
-    def __init__(self, name: str, wrapped: Any):
-        self.name = name
-        self.__wrapped__ = wrapped
-
-    def __get__(self, obj: Any, owner: type | None = None) -> Any:
-        if obj is None and owner is not None and owner in _QUERYABLE:
-            from .query import _attribute  # Lazily: it needs sqlalchemy
-
-            return _attribute(owner, owner, (self.name,))
-
-        wrapped = self.__wrapped__
-        if hasattr(type(wrapped), "__get__"):
-            return wrapped.__get__(obj, owner)
-        if wrapped is MISSING:
-            raise AttributeError(self.name)
-        return wrapped
-
-
-class _QueryDataField(_QueryField):
-    """Of a data descriptor, e.g. a slot: unlike others, it takes precedence over the values of instances"""
-
-    def __set__(self, obj: Any, value: Any):
-        self.__wrapped__.__set__(obj, value)
-
-    def __delete__(self, obj: Any):
-        self.__wrapped__.__delete__(obj)
-
-
-@cache
-def _has_sqlalchemy() -> bool:
-    return find_spec("sqlalchemy") is not None
+        return columns(owner)
 
 
 class Persistable:
     __object_entry_time = None  # Not annotated, so that it is not a field
 
-    @classmethod
-    def _registered(cls):
-        """Called by TypeRegistry, so once cls is made, e.g. by dataclass: makes its fields its query columns"""
-        if cls in _QUERYABLE or not _has_sqlalchemy():
-            return
-        names = (
-            [f.name for f in fields(cls)]
-            if is_dataclass(cls)
-            else getattr(cls, "model_fields", ())
-        )
-        for name in names:
-            attr = getattr_static(cls, name, MISSING)
-            # Else inherited from a registered base
-            if not isinstance(attr, _QueryField):
-                field = _QueryDataField if isdatadescriptor(attr) else _QueryField
-                setattr(cls, name, field(name, attr))
-        _QUERYABLE.add(cls)
+    c = _Columns()
+    """A stand-in for the class, whose attributes are the query columns of its fields: Trade.c.notional > 1e6. As
+    query.columns gives. Not of a class with a field named c which has a default, whose attribute that is"""
 
     def __hash__(self):
         return hash(self.object_id)

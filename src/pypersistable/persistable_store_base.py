@@ -20,6 +20,8 @@ from .reference import COLLECTOR, RESOLVER, ReferenceCollector, ReferenceResolve
 from .typed_cache import type_adapter
 
 if TYPE_CHECKING:
+    from sqlalchemy import ColumnElement
+
     from .query import Select
 
 
@@ -101,11 +103,12 @@ class PersistableStoreBase(PersistableStore):
 
     def _query(
         self,
-        statement: "Select[Any]",
+        typ: type[Persistable],
+        conditions: "tuple[ColumnElement[bool], ...]",
         effective_time: dt.datetime,
         entry_time: dt.datetime,
     ) -> list[str]:
-        """The ids of the objects statement selects, as of the times: see query.build"""
+        """The ids of the objects of typ meeting the conditions, as of the times, in no order: see query.build"""
         raise NotImplementedError(f"{self!r} does not support queries")
 
     def _check_types(self, types: set[type[Persistable]]):
@@ -169,10 +172,11 @@ class PersistableStoreBase(PersistableStore):
         entry_time: dt.datetime = dt.datetime.max,
     ) -> list[T]:
         """The objects whose latest versions, as of the times, meet statement's conditions, as do those of the objects
-        they reference. Not those deleted, though the objects referenced may be"""
+        they reference: in no order. Not those deleted, though the objects referenced may be"""
         ids = [
             PersistableId.parse(i)
-            for i in self._query(statement, effective_time, entry_time)
+            for typ in statement.types
+            for i in self._query(typ, statement.conditions, effective_time, entry_time)
         ]
         objects = self.read(ids, effective_time, entry_time)
         return [cast(T, objects[i]) for i in ids if i in objects]
