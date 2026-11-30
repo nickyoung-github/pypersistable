@@ -40,7 +40,6 @@ class PersistableStore:
         objects: "Iterable[Persistable]",
         effective_time: dt.datetime = dt.datetime.max,
         force_overwrite: bool = False,
-        by_reference: bool = True,
     ): ...
 
     def delete(

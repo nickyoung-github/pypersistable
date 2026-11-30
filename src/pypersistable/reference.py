@@ -20,25 +20,22 @@ COLLECTOR = "collector"
 
 
 class ReferenceResolver:
-    """Resolves references when reading.
-
-    An unresolved reference validates as its id and is added to pending, for the caller to load and re-validate.
-    If not resolve, references are left as their ids.
+    """Resolves references when reading, to the objects in resolved: which are loaded before those referencing them
+    are validated, as a record holds the ids of what it references. If not resolve, references are left as their ids.
     """
 
     def __init__(self, resolve: bool = True):
         self.resolve = resolve
         self.resolved: dict[PersistableId, Persistable] = {}
-        self.pending: set[PersistableId] = set()
 
     def get(self, object_id: PersistableId) -> Persistable | PersistableId:
         if not self.resolve:
             return object_id
-        if (obj := self.resolved.get(object_id)) is not None:
-            return obj
-
-        self.pending.add(object_id)
-        return object_id
+        try:
+            return self.resolved[object_id]
+        except KeyError:
+            # A ValueError, so that pydantic raises a ValidationError
+            raise ValueError(f"{object_id} is referenced, but was not loaded") from None
 
 
 class ReferenceCollector:

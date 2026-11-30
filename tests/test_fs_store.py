@@ -45,15 +45,10 @@ def json_store(tmp_path) -> FSStore:
     return FSStore(f"file://{tmp_path}", record_format=RecordFormat.Json)
 
 
-def test_json_by_value_round_trip(json_store):
-    deal = Deal(
-        deal_id="D", counterparty=Counterparty(name="Acme"), book=TradingBook(name="B")
-    )
-    json_store.write([deal], by_reference=False)
-
-    assert Deal.read(json_store, deal_id="D") == deal
-    with pytest.raises(UnknownObjectError):
-        Counterparty.read(json_store, name="Acme")  # Embedded, not persisted separately
+def test_repr(json_store, tmp_path):
+    # Of its root as a URL: so with / on Windows too
+    root = tmp_path.as_posix()
+    assert repr(json_store) == f"FSStore('file://{root}', RecordFormat.Json)"
 
 
 def test_failed_write_leaves_no_dangling_reference(json_store, monkeypatch):
@@ -115,15 +110,6 @@ def test_dangling_reference_raises(tmp_path):
 
     with pytest.raises(RuntimeError, match="Failed to load references"):
         Deal.read(store, deal_id="D0")
-
-
-def test_parquet_by_value_raises(tmp_path):
-    store = FSStore(f"file://{tmp_path}", record_format=RecordFormat.Parquet)
-    deal = Deal(
-        deal_id="D", counterparty=Counterparty(name="Acme"), book=TradingBook(name="B")
-    )
-    with pytest.raises(ValueError, match="by_reference=False is not supported"):
-        store.write([deal], by_reference=False)
 
 
 @pytest.mark.parametrize("record_format", list(RecordFormat), ids=lambda f: f.name)

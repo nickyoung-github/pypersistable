@@ -19,3 +19,21 @@ def test_resolved_reference_validated():
     # A reference to an object of another type
     with pytest.raises(ValidationError):
         validate(book)
+
+
+def test_reference_not_loaded_raises():
+    # As the store loads what a record references before validating it
+    adapter = TypeAdapter(Reference[Counterparty])
+    object_id = str(Counterparty(name="Acme").object_id)
+    with pytest.raises(ValidationError, match="was not loaded"):
+        adapter.validate_python(object_id, context={RESOLVER: ReferenceResolver()})
+    # Nor is one resolved with no resolver
+    with pytest.raises(ValidationError, match="needs a context"):
+        adapter.validate_python(object_id)
+
+
+def test_reference_is_by_value_outside_a_store():
+    adapter = TypeAdapter(Reference[Counterparty])
+    acme = Counterparty(name="Acme", location="NW3")
+    assert adapter.validate_python(adapter.dump_python(acme)) == acme
+    assert adapter.validate_json(adapter.dump_json(acme)) == acme

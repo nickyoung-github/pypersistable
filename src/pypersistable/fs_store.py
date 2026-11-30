@@ -1,6 +1,6 @@
 import datetime as dt
 import warnings
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import Enum, auto
 from itertools import pairwise
 from pathlib import PurePosixPath
@@ -367,9 +367,10 @@ class FSStore(PersistableStoreBase):
             result, context={RESOLVER: resolver}, by_name=True
         )
 
-    @property
-    def _references_by_value(self) -> bool:
-        return self.record_format is RecordFormat.Json
+    def _ids(self, result: Any) -> tuple[str, Iterable[str]]:
+        if self.record_format is RecordFormat.Parquet:
+            return super()._ids(result)
+        return super()._ids(loads(result))
 
     def _check_types(self, types: set[type[Persistable]]):
         for typ in types - self.__checked_types:

@@ -6,7 +6,7 @@ from ipaddress import IPv4Address
 import pyarrow as pa
 import pytest
 from conftest import STORE_KINDS
-from models import Counterparty, Deal, Node, TradingBook, registry
+from models import Node, registry
 from sqlalchemy import create_engine
 from sqlalchemy.dialects import sqlite
 
@@ -118,14 +118,6 @@ def test_concurrent_write_force_overwrite(make_store, monkeypatch):
     with pytest.warns(UserWarning, match="Overwriting"):
         mine.write(store, force_overwrite=True)
     assert Node.read(store, name="a") == mine
-
-
-def test_by_value_raises(store):
-    deal = Deal(
-        deal_id="D", counterparty=Counterparty(name="Acme"), book=TradingBook(name="B")
-    )
-    with pytest.raises(ValueError, match=r"not supported by SQLStore\("):
-        store.write([deal], by_reference=False)
 
 
 def test_none_is_not_absent(store):

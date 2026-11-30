@@ -13,7 +13,6 @@ from pydantic import ConfigDict
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import CoreSchema
 
-from .deferred_post_init import _RESOLVING
 from .persistable import Persistable
 from .persistable_id import PersistableId
 from .persistable_store import PersistableStore, WriteConflictError
@@ -35,6 +34,8 @@ class ObjectRecord:
     _user: str
     # False once deleted. Records persisted before it was added are active
     _active: bool = True
+    # The ids of the objects which this one references: so that they are read before it is validated
+    _references: tuple[str, ...] = ()
 
 
 @dataclass(kw_only=True)
@@ -90,10 +91,10 @@ class PersistableStoreBase(PersistableStore):
         since changed, i.e. been written concurrently
         """
 
-    @property
-    def _references_by_value(self) -> bool:
-        """Whether write supports by_reference=False, persisting referenced objects within those referencing them"""
-        return True
+    def _ids(self, result: Any) -> tuple[str, Iterable[str]]:
+        """The id of the object of a result of _read, and those of the objects it references: its _object_id and
+        _references"""
+        return result["_object_id"], result["_references"] or ()
 
     def _check_types(self, types: set[type[Persistable]]):
         """Called by write before reading or writing any objects of types, e.g. to check that they can be"""
@@ -156,11 +157,9 @@ class PersistableStoreBase(PersistableStore):
         entry_time: dt.datetime,
         resolver: ReferenceResolver,
     ) -> dict[PersistableId, _DataRecord]:
-        ret: dict[PersistableId, _DataRecord] = {}
-        # Records referencing objects not yet loaded, with the ids of those, to validate again once they are
-        unresolved: dict[
-            PersistableId, tuple[type[Persistable], Any, set[PersistableId]]
-        ] = {}
+        # What was read of each object, and the objects it references: which its record holds the ids of
+        results: dict[PersistableId, tuple[type[Persistable], Any]] = {}
+        graph: dict[PersistableId, set[PersistableId]] = {}
         to_fetch = requested = set(object_ids)
         # A level of references at a time, as of the same times. They resolve to their latest versions, even if deleted
         while to_fetch:
@@ -169,51 +168,35 @@ class PersistableStoreBase(PersistableStore):
                 by_type.setdefault(object_id.typ, set()).add(object_id)
 
             to_fetch = set()
-            for typ, results in self._read(by_type, effective_time, entry_time).items():
-                for result in results:
-                    record = self.__validate(typ, result, resolver)
-                    object_id = PersistableId.parse(record._object_id)
-                    if resolver.pending:
-                        unresolved[object_id] = (typ, result, resolver.pending)
-                        to_fetch |= resolver.pending
-                    else:
-                        ret[object_id] = self.__loaded(record)
-                        resolver.resolved[object_id] = record._data
+            for typ, found in self._read(by_type, effective_time, entry_time).items():
+                for result in found:
+                    object_id, references = self._ids(result)
+                    object_id = PersistableId.parse(object_id)
+                    results[object_id] = (typ, result)
+                    # Left as their ids, unless resolved
+                    graph[object_id] = (
+                        set(map(PersistableId.parse, references))
+                        if resolver.resolve
+                        else set()
+                    )
+                    to_fetch |= graph[object_id]
 
             # Not those found, but again any not: a concurrent write may have written them since
-            to_fetch -= ret.keys() | unresolved.keys()
+            to_fetch -= results.keys()
 
-        references = {i for *_, pending in unresolved.values() for i in pending}
-        if missing := references - ret.keys() - unresolved.keys():
+        references = {i for referenced in graph.values() for i in referenced}
+        if missing := references - results.keys():
             raise RuntimeError(f"Failed to load references {missing!r}")
 
-        # Those referenced first, so that each resolves
-        graph = {i: pending for i, (*_, pending) in unresolved.items()}
+        # Each validated once, after those it references: which it then holds
+        ret: dict[PersistableId, _DataRecord] = {}
         for object_id in TopologicalSorter(graph).static_order():
-            if object_id in unresolved:
-                typ, result, _ = unresolved[object_id]
-                record = ret[object_id] = self.__loaded(
-                    self.__validate(typ, result, resolver)
-                )
-                resolver.resolved[object_id] = record._data
+            typ, result = results[object_id]
+            record = ret[object_id] = self._validate(typ, result, resolver)
+            record._data._set_object_entry_time(record._entry_time)
+            resolver.resolved[object_id] = record._data
 
         return {i: r for i, r in ret.items() if i in requested}
-
-    def __validate(
-        self, typ: type[Persistable], result: Any, resolver: ReferenceResolver
-    ) -> _DataRecord:
-        # Collecting in pending the references it leaves unresolved, which defer __post_init__ (see _RESOLVING)
-        resolver.pending = set()
-        token = _RESOLVING.set(resolver)
-        try:
-            return self._validate(typ, result, resolver)
-        finally:
-            _RESOLVING.reset(token)
-
-    @staticmethod
-    def __loaded(record: _DataRecord) -> _DataRecord:
-        record._data._set_object_entry_time(record._entry_time)
-        return record
 
     def __current(
         self, object_ids: Iterable[PersistableId]
@@ -283,28 +266,27 @@ class PersistableStoreBase(PersistableStore):
         objects: Iterable[Persistable],
         effective_time: dt.datetime = dt.datetime.max,
         force_overwrite: bool = False,
-        by_reference: bool = True,
     ):
-        if not by_reference and not self._references_by_value:
-            raise ValueError(
-                f"by_reference=False is not supported by {self!r}, which persists references as ids"
-            )
-
         metadata = self.__metadata(effective_time)
         entry_time: dt.datetime = metadata["_entry_time"]
 
-        # Serialise the objects and, if by_reference, those they reference, collected as each is serialised
+        # Serialise the objects and those they reference, collected as each is serialised
         collector = ReferenceCollector()
         for obj in objects:
             collector.add(obj)
 
-        context: dict[str, Any] = {COLLECTOR: collector} if by_reference else {}
+        context: dict[str, Any] = {COLLECTOR: collector}
 
         records: dict[PersistableId, dict[str, Any]] = {}
         while new := collector.take():
             for object_id, obj in new.items():
                 collector.referrer = object_id
-                records[object_id] = self.__dump(object_id, obj, metadata, context)
+                record = self.__dump(object_id, obj, metadata, context)
+                # Those collected as it was serialised: with it, so that a read finds them without validating it
+                record["_references"] = sorted(
+                    map(str, collector.graph.get(object_id, ()))
+                )
+                records[object_id] = record
 
         if collector.conflicts:
             raise ValueError(
@@ -326,7 +308,7 @@ class PersistableStoreBase(PersistableStore):
         # Versions of the objects written or found unchanged
         versions: dict[PersistableId, dt.datetime] = {}
         conflicts: list[str] = []
-        check_context = {COLLECTOR: ReferenceCollector()} if by_reference else {}
+        check_context = {COLLECTOR: ReferenceCollector()}
 
         current = self.__current(records)
         for i, stored in current.items():
@@ -391,9 +373,9 @@ class PersistableStoreBase(PersistableStore):
         entry_time: dt.datetime = metadata["_entry_time"]
         by_type: dict[type[Persistable], list[dict[str, Any]]] = {}
         for object_id, stored in current.items():
-            by_type.setdefault(object_id.typ, []).append(
-                self.__dump(object_id, stored._data, metadata, {}, active=False)
-            )
+            record = self.__dump(object_id, stored._data, metadata, {}, active=False)
+            record["_references"] = list(stored._references)
+            by_type.setdefault(object_id.typ, []).append(record)
 
         if by_type:
             expected = {i: r._entry_time for i, r in current.items()}
