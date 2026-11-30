@@ -515,6 +515,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pydantic-addons"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/08/f3/2f1a794780c27275598599d7734ec54d17823453cec62dfc826cc173499b/pydantic_addons-1.1.0.tar.gz", hash = "sha256:00367d35b3d3f86c8ca51a18b4002072bbf355c5335b8a4449c6275f9fda7d0c", size = 45944, upload-time = "2026-11-30T20:06:16.73Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/96/c8/6f20db3001fff2aec51d8925cdb4883e4ab5e0825ded73c2216d807902ba/pydantic_addons-1.1.0-py3-none-any.whl", hash = "sha256:b76d0b5e34efd172329f201abfbd58c37a0929a0271e8b6c478d2de13995c0df", size = 9800, upload-time = "2026-11-30T20:06:15.795Z" },
+]
+
+[[package]]
 name = "pydantic-core"
 version = "2.50.4"
 source = { registry = "https://pypi.org/simple" }
@@ -622,6 +631,7 @@ dependencies = [
     { name = "orjson" },
     { name = "pyarrow" },
     { name = "pydantic" },
+    { name = "pydantic-addons" },
 ]
 
 [package.optional-dependencies]
@@ -654,6 +664,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'test'", specifier = ">=3" },
     { name = "pyarrow" },
     { name = "pydantic", specifier = ">2.0" },
+    { name = "pydantic-addons", specifier = ">=1.1.0" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "pytest-cov", marker = "extra == 'test'" },
     { name = "sqlalchemy", marker = "extra == 'sql'", specifier = ">=2" },

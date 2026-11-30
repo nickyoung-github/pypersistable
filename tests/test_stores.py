@@ -1074,9 +1074,7 @@ def test_removed_union_member_raises(store, store_kind, redefine):
     HoldsPet(name="old", pet=1).write(store)
     redefine(HoldsPet, HoldsPetFewer)
     match = (
-        "_data.pet.builtins:int has been removed"
-        if store_kind == "Parquet"
-        else "cannot read"
+        "_data.pet.int has been removed" if store_kind == "Parquet" else "cannot read"
     )
     with pytest.raises(IncompatibleSchemaError, match=match):
         HoldsPetFewer(name="new", pet="a").write(store)

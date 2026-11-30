@@ -8,7 +8,7 @@ from pypersistable import DiscriminatedUnion
 
 
 def test_single_type_raises():
-    with pytest.raises(TypeError, match="multiple types"):
+    with pytest.raises(TypeError, match="at least two types"):
         _ = DiscriminatedUnion[Cat]
 
 
@@ -28,18 +28,14 @@ def test_non_object_members_tagged(value):
     assert adapter.validate_json(adapter.dump_json(value)) == value
 
 
-def test_untagged_non_object_member_read():
-    # As persisted before non-object members were tagged
-    assert TypeAdapter(DiscriminatedUnion[Cat, int]).validate_json("5") == 5
+def test_untagged_non_object_member_raises():
+    with pytest.raises(ValidationError):
+        TypeAdapter(DiscriminatedUnion[Cat, int]).validate_json("5")
 
 
 def test_json_schema_of_non_object_member():
     schema = TypeAdapter(DiscriminatedUnion[Cat, int]).json_schema()
-    assert schema["oneOf"][1] == {
-        "type": "object",
-        "properties": {
-            "__discriminator_type": {"const": "builtins:int"},
-            "builtins:int": {"type": "integer"},
-        },
-        "required": ["__discriminator_type", "builtins:int"],
-    }
+    member = schema["oneOf"][1]
+    assert member["properties"]["t"]["const"] == "int"
+    assert member["properties"]["v"]["type"] == "integer"
+    assert member["required"] == ["t", "v"]
