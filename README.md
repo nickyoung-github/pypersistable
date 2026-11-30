@@ -308,14 +308,21 @@ The Parquet schema is generated from the type hints, with:
 - `Decimal`s as `decimal128`, with the precision and scale from pydantic's `max_digits`/`decimal_places`
   if given, else (38, 18). `max_digits` without `decimal_places` raises `UnsupportedTypeError`, as of no fixed scale
 - `Enum` and `Literal` stored as their values, which must be of one type
-- `tuple`, `set` and `frozenset` as lists, whose items must be of one type
-- `dict` as maps, whose keys must be scalar: composite ones, e.g. tuples, raise `UnsupportedTypeError`
+- `list`, `set`, `frozenset` and `tuple[T, ...]` as lists, whose items must be of one type: those of a set in
+  ascending order
+- A `tuple` of given items, e.g. `tuple[int, str]`, as a struct of a field for each, named by its position: so they
+  may differ in type
+- `dict` as maps, in ascending order of key, whose keys must be scalar: composite ones, e.g. tuples, raise
+  `UnsupportedTypeError`
 - `UUID` as strings
 - `Reference` as the referenced object's `object_id`
 - `DiscriminatedUnion` as a struct of a nullable field per member, named by its type specifier
 
 Parquet has no union type: other than `T | None`, unions must be a `Reference` (of `Persistable`) or a
 `DiscriminatedUnion`. Unsupported types raise `UnsupportedTypeError`.
+
+These are the Arrow types of [dataclass-native](https://github.com/nickyoung-github/dataclass-native), where it has
+the type too, but for an `Enum` (which it stores by name), a `UUID` (as 16 bytes) and a `Decimal` (of 18 digits).
 
 #### Custom types
 - `add_type(typ, arrow_type, to_arrow=None)`: store `typ` (and its subclasses) as `arrow_type`, with `to_arrow`

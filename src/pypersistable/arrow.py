@@ -1,6 +1,9 @@
 """Arrow types for python type hints, e.g. for writing Parquet. Standalone: depends only on pyarrow and pydantic.
 
 ArrowConverter handles python's scalar, container, Enum, Literal and Optional types, dataclasses and pydantic models.
+Where dataclass-native has a type too, it is as its ARROW_FORMAT.md has it, but for an Enum, a UUID and the digits of
+a Decimal: a tuple of given items is a struct of a field for each, named by its position, and a set and a dict's keys
+are in ascending order.
 Extend it with:
 - add_type: a type (and its subclasses) as a given arrow type, with a conversion for values pyarrow does not accept
 - add_struct: a function returning the fields of struct-like types, e.g. attrs classes or msgspec Structs
@@ -128,6 +131,10 @@ class ArrowConverter:
         if origin is Literal:
             return self.__value_type(args, hint)
 
+        if origin is tuple and args and Ellipsis not in args:
+            # Of given items, which may differ in type: a field for each, named by its position
+            return pa.struct([(str(i), self.arrow_type(a)) for i, a in enumerate(args)])
+
         if origin in (list, tuple, set, frozenset, Sequence, AbstractSet):
             if len(item_types := {a for a in args if a is not Ellipsis}) != 1:
                 raise UnsupportedTypeError(
@@ -140,7 +147,8 @@ class ArrowConverter:
             if pa.types.is_nested(key_type):
                 # Converted to unhashable lists or dicts
                 raise UnsupportedTypeError(f"Unsupported {hint}: keys must be scalar")
-            return pa.map_(key_type, item_type)
+            # In ascending order of key: see arrow_value
+            return pa.map_(key_type, item_type, keys_sorted=True)
 
         if isinstance(hint, type):
             if issubclass(hint, Enum):
@@ -157,24 +165,30 @@ class ArrowConverter:
     def arrow_value(self, value: Any, arrow_type: pa.DataType) -> Any:
         """Plain python data, e.g. pydantic's python mode serialisation, as pyarrow accepts it for arrow_type.
 
-        Structs must already be dicts: they are not converted. Raises ValueError for a naive datetime with a time zone
-        aware arrow_type, which pyarrow would otherwise silently treat as UTC, and for a time zone aware time, whose time
-        zone pyarrow would silently drop.
+        Structs must already be dicts, but those of a tuple's items: they are not converted. A set's items, and a
+        dict's keys, are in ascending order. Raises ValueError for a naive datetime with a time zone aware arrow_type,
+        which pyarrow would otherwise silently treat as UTC, and for a time zone aware time, whose time zone pyarrow would
+        silently drop.
         """
         if value is None:
             return None
         if pa.types.is_struct(arrow_type):
+            if isinstance(value, tuple | list):
+                # A tuple of given items: see python_value
+                value = {str(i): v for i, v in enumerate(value)}
             return {
                 f.name: self.arrow_value(value.get(f.name), f.type) for f in arrow_type
             }
         if pa.types.is_map(arrow_type):
             key_type, item_type = arrow_type.key_type, arrow_type.item_type
-            return {
+            items = {
                 self.arrow_value(k, key_type): self.arrow_value(v, item_type)
                 for k, v in value.items()
             }
+            return dict(sorted(items.items(), key=lambda item: item[0]))
         if pa.types.is_list(arrow_type):
-            return [self.arrow_value(v, arrow_type.value_type) for v in value]
+            items = [self.arrow_value(v, arrow_type.value_type) for v in value]
+            return sorted(items) if isinstance(value, AbstractSet) else items
         if isinstance(value, Enum):
             value = value.value
 
@@ -225,6 +239,42 @@ class ArrowConverter:
     def __changed(self):
         self.__schemas.clear()
         self.__to_arrow.clear()
+
+
+def _is_tuple(arrow_type: pa.DataType) -> bool:
+    """Whether a struct is of a tuple's items: its fields are named by their positions, as those of no class are"""
+    return pa.types.is_struct(arrow_type) and [f.name for f in arrow_type] == [
+        str(i) for i in range(arrow_type.num_fields)
+    ]
+
+
+def holds_tuples(arrow_type: pa.DataType) -> bool:
+    """Whether values of arrow_type may hold the struct of a tuple, which python_value makes a tuple of"""
+    if _is_tuple(arrow_type):
+        return True
+    if pa.types.is_map(arrow_type):
+        return holds_tuples(arrow_type.item_type)
+    if pa.types.is_list(arrow_type):
+        return holds_tuples(arrow_type.value_type)
+    return pa.types.is_struct(arrow_type) and any(
+        holds_tuples(f.type) for f in arrow_type
+    )
+
+
+def python_value(value: Any, arrow_type: pa.DataType) -> Any:
+    """A value read from arrow_type, as pydantic validates it: the struct of a tuple's items, as a tuple of them"""
+    if value is None:
+        return None
+    if pa.types.is_struct(arrow_type):
+        items = {f.name: python_value(value.get(f.name), f.type) for f in arrow_type}
+        # Absent fields, e.g. added since it was written, stay absent
+        items = {name: item for name, item in items.items() if name in value}
+        return tuple(items.values()) if _is_tuple(arrow_type) else items
+    if pa.types.is_map(arrow_type):
+        return {k: python_value(v, arrow_type.item_type) for k, v in value.items()}
+    if pa.types.is_list(arrow_type):
+        return [python_value(v, arrow_type.value_type) for v in value]
+    return value
 
 
 def _decimal_precision_scale(metadata: tuple[Any, ...]) -> tuple[int, int]:
