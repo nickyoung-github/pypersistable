@@ -189,6 +189,7 @@ class PersistableStoreBase(PersistableStore):
         resolver: ReferenceResolver,
     ) -> dict[PersistableId, _DataRecord]:
         # What was read of each object, and the objects it references: which its record holds the ids of
+        given = dict(resolver.resolved)
         results: dict[PersistableId, tuple[type[Persistable], Any]] = {}
         graph: dict[PersistableId, set[PersistableId]] = {}
         to_fetch = requested = set(object_ids)
@@ -204,11 +205,9 @@ class PersistableStoreBase(PersistableStore):
                     object_id, references = self._ids(result)
                     object_id = PersistableId.parse(object_id)
                     results[object_id] = (typ, result)
-                    # Left as their ids, unless resolved
+                    # But for those the resolver was given
                     graph[object_id] = (
-                        set(map(PersistableId.parse, references))
-                        if resolver.resolve
-                        else set()
+                        set(map(PersistableId.parse, references)) - given.keys()
                     )
                     to_fetch |= graph[object_id]
 
@@ -225,21 +224,21 @@ class PersistableStoreBase(PersistableStore):
             typ, result = results[object_id]
             record = ret[object_id] = self._validate(typ, result, resolver)
             record._data._set_object_entry_time(record._entry_time)
-            resolver.resolved[object_id] = record._data
+            resolver.resolved.setdefault(object_id, record._data)
 
         return {i: r for i, r in ret.items() if i in requested}
 
     def __current(
-        self, object_ids: Iterable[PersistableId]
+        self,
+        object_ids: Iterable[PersistableId],
+        given: Mapping[PersistableId, Persistable],
     ) -> dict[PersistableId, _DataRecord]:
-        # The latest records, including deleted ones. References are left as ids, which is all comparing records
-        # needs: one read, rather than one per level
-        return self.__read(
-            object_ids,
-            dt.datetime.max,
-            dt.datetime.max,
-            ReferenceResolver(resolve=False),
-        )
+        # The latest records, including deleted ones. Each holds those of given which it references, whatever their
+        # versions, as comparing records needs only their ids: so the rest of what it references is read, but in a
+        # write that is only what an object referenced and no longer does
+        resolver = ReferenceResolver()
+        resolver.resolved.update(given)
+        return self.__read(object_ids, dt.datetime.max, dt.datetime.max, resolver)
 
     @staticmethod
     def __metadata(effective_time: dt.datetime) -> dict[str, Any]:
@@ -339,9 +338,10 @@ class PersistableStoreBase(PersistableStore):
         # Versions of the objects written or found unchanged
         versions: dict[PersistableId, dt.datetime] = {}
         conflicts: list[str] = []
-        check_context = {COLLECTOR: ReferenceCollector()}
+        # The ids already worked out, of the objects the current versions are given
+        collector.referrer = None
 
-        current = self.__current(records)
+        current = self.__current(records, {i: objs[0] for i, objs in instances.items()})
         for i, stored in current.items():
             # Compare serialised data, in which references are ids: a change to a referenced object is not a change.
             # A deleted object is written even if unchanged, restoring it
@@ -349,7 +349,7 @@ class PersistableStoreBase(PersistableStore):
                 stored._active
                 # Else, e.g. if referenced by an object of an earlier effective time, not found by reads as of it
                 and stored._effective_time <= metadata["_effective_time"]
-                and self.__dump(i, stored._data, metadata, check_context)["_data"]
+                and self.__dump(i, stored._data, metadata, context)["_data"]
                 == records[i]["_data"]
             ):
                 del records[i]
@@ -389,7 +389,8 @@ class PersistableStoreBase(PersistableStore):
         for obj in objects:
             instances.setdefault(obj.object_id, []).append(obj)
         self._check_types({type(objs[0]) for objs in instances.values()})
-        current = {i: r for i, r in self.__current(instances).items() if r._active}
+        # With what they reference, read: as persisted, which the objects given may no longer be
+        current = {i: r for i, r in self.__current(instances, {}).items() if r._active}
         self.__raise_conflicts(
             [
                 c
@@ -403,8 +404,12 @@ class PersistableStoreBase(PersistableStore):
         metadata = self.__metadata(effective_time)
         entry_time: dt.datetime = metadata["_entry_time"]
         by_type: dict[type[Persistable], list[dict[str, Any]]] = {}
+        # So that what they reference is written as ids
+        context = {COLLECTOR: ReferenceCollector()}
         for object_id, stored in current.items():
-            record = self.__dump(object_id, stored._data, metadata, {}, active=False)
+            record = self.__dump(
+                object_id, stored._data, metadata, context, active=False
+            )
             record["_references"] = list(stored._references)
             by_type.setdefault(object_id.typ, []).append(record)
 

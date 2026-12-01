@@ -534,6 +534,71 @@ def test_post_init_after_references_resolved_of(store, typ):
         assert read._cache == {}
 
 
+def test_object_needing_what_it_references_is_rewritten(store, spy):
+    """
+    The version persisted is made with the objects it references, not their ids: as is needed by a class whose
+    __post_init__ reads them, or which holds its fields natively
+    """
+    acme = Counterparty(name="Acme", location="NW3")
+    other = Counterparty(name="Other", location="SW1")
+    located = Located(name="a", counterparties=(acme,), by_role={})
+    located.write(store)
+
+    # Unchanged: found so in one read, as what it referenced is what it was given
+    spy["reads"].clear()
+    located.write(store)
+    assert spy["reads"] == [{"Located": 1, "Counterparty": 1}]
+    assert len(spy["writes"]) == 1
+
+    # Changed, referencing another too
+    located.by_role = {"agent": other}
+    spy["reads"].clear()
+    located.write(store)
+    assert spy["reads"] == [{"Located": 1, "Counterparty": 2}]
+    assert spy["writes"][-1] == [("Counterparty", 1), ("Located", 1)]
+
+    # No longer referencing the first, which is read to make the version persisted
+    moved = Located(name="a", counterparties=(other,), by_role={})
+    spy["reads"].clear()
+    moved.write(store)
+    assert spy["reads"] == [{"Located": 1, "Counterparty": 1}, {"Counterparty": 1}]
+    assert spy["writes"][-1] == [("Located", 1)]
+    read = Located.read(store, name="a")
+    assert read == moved and read.locations == ("SW1",)
+
+
+@pytest.mark.parametrize(
+    "typ",
+    [InheritsLocated, ModelLocated, ModelLocatedPrivate],
+    ids=lambda t: t.__name__,
+)
+def test_object_needing_what_it_references_is_rewritten_of(store, typ):
+    acme = Counterparty(name="Acme", location="NW3")
+    typ(name="a", counterparty=acme).write(store)
+    typ(name="a", counterparty=Counterparty(name="Other", location="SW1")).write(store)
+    assert typ.read(store, name="a").location == "SW1"
+
+
+def test_object_needing_what_it_references_is_deleted(store, spy):
+    acme = Counterparty(name="Acme", location="NW3")
+    located = Located(name="a", counterparties=(acme,), by_role={})
+    located.write(store)
+    before = dt.datetime.now(dt.UTC)
+
+    # What it references is read, as persisted: which the object given may no longer be
+    located.counterparties = ()
+    spy["reads"].clear()
+    located.del_(store, force_overwrite=True)
+    assert spy["reads"] == [{"Located": 1}, {"Counterparty": 1}]
+    assert spy["writes"][-1] == [("Located", 1)]
+
+    with pytest.raises(UnknownObjectError):
+        Located.read(store, name="a")
+    # Its data is kept, with what it referenced
+    assert Located.read(store, name="a", entry_time=before).locations == ("NW3",)
+    assert acme.read(store, name="Acme") == acme
+
+
 def test_object_effective_later_is_rewritten(store):
     now, year = dt.datetime.now(dt.UTC), dt.timedelta(days=365)
     Node(name="b").write(store, effective_time=now + year)

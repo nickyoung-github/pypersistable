@@ -1,6 +1,7 @@
 from typing import Annotated, Any, TypeVar
 
 from pydantic import GetCoreSchemaHandler
+from pydantic_addons import SHARED
 from pydantic_core import CoreSchema
 from pydantic_core.core_schema import (
     SerializationInfo,
@@ -21,7 +22,8 @@ COLLECTOR = "collector"
 
 class ReferenceResolver:
     """Resolves references when reading, to the objects in resolved: which are loaded before those referencing them
-    are validated, as a record holds the ids of what it references. If not resolve, references are left as their ids.
+    are validated, as a record holds the ids of what it references. If not resolve, references are left as their ids:
+    as only validating needs, since a field which is an id may not be read, if its class holds its fields natively.
     """
 
     def __init__(self, resolve: bool = True):
@@ -135,4 +137,9 @@ class _Reference:
 
 __REFERENCE = _Reference()
 T = TypeVar("T", bound=Persistable)
-Reference = Annotated[T, __REFERENCE]
+Reference = Annotated[T, SHARED, __REFERENCE]
+"""
+The object is persisted of itself, and what holds it persists its id. It is a Shared, of pydantic-addons, which says
+that it is not a copy of what holds it: so that whatever else reads annotations, as dataclass-native does to hold
+objects natively, holds the object which was given
+"""
