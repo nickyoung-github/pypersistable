@@ -258,6 +258,8 @@ store.exec(select(Customer).where(Customer.c.address == lair))
 store.exec(select(Customer).where(lambda c: c.address.country == Country.Krakatoa))
 ```
 
+[examples/example-query.py](examples/example-query.py) runs queries of each kind, in a store of each.
+
 The class's fields are as they were: `Customer.name` is not a column, but the field's default, if it has one.
 `columns(Customer)` gives the stand-in too: as is needed for a class with a field named `c` which has a default,
 whose attribute `c` is that, and for a stand-in for several classes.
