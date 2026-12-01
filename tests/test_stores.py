@@ -47,6 +47,7 @@ from pypersistable import (
     Identifiable,
     IdField,
     IncompatibleSchemaError,
+    PersistableId,
     Reference,
     UnknownObjectError,
     UnsupportedTypeError,
@@ -565,6 +566,29 @@ def test_object_needing_what_it_references_is_rewritten(store, spy):
     assert spy["writes"][-1] == [("Located", 1)]
     read = Located.read(store, name="a")
     assert read == moved and read.locations == ("SW1",)
+
+
+def test_rewriting_is_in_proportion_to_the_objects_written(store, monkeypatch):
+    """Not to their square: told by how many times their ids are hashed"""
+    hashed = 0
+    hash_ = PersistableId.__hash__
+
+    def counted(self: PersistableId) -> int:
+        nonlocal hashed
+        hashed += 1
+        return hash_(self)
+
+    monkeypatch.setattr(PersistableId, "__hash__", counted)
+
+    def rewritten(count: int) -> int:
+        nonlocal hashed
+        objects = [Counterparty(name=f"{count}.{i}", location="") for i in range(count)]
+        store.write(objects)
+        hashed = 0
+        store.write(objects)
+        return hashed
+
+    assert rewritten(200) < 3 * rewritten(100)
 
 
 @pytest.mark.parametrize(

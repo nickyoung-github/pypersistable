@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel, NaiveDatetime
 
 from pypersistable import ArrowConverter, UnsupportedTypeError
-from pypersistable.arrow import holds_tuples, python_value
+from pypersistable.arrow import holds_tuples, python_value, python_values
 
 
 @dataclass
@@ -190,6 +190,95 @@ def test_sets_and_dict_keys_are_in_ascending_order():
     assert frozen == ["a", "b"]
     # A list is in its own order
     assert converter.arrow_value([3, 1], converter.arrow_type(list[int])) == [3, 1]
+
+
+def test_values_are_converted_as_the_types_since_added():
+    converter = ArrowConverter()
+    row = pa.struct(
+        [
+            ("a", pa.string()),
+            ("b", pa.list_(pa.string())),
+            ("c", pa.map_(pa.string(), pa.string())),
+        ]
+    )
+    value = {"a": "x", "b": ["y"], "c": {"k": "z"}}
+    assert converter.arrow_value(value, row) == value
+    assert converter.arrow_value({"a": None}, row) == dict.fromkeys("abc")
+    assert converter.arrow_value(None, pa.string()) is None
+    # What converts a struct's values was made for it: and is made again, as str is now converted
+    converter.add_type(str, pa.string(), str.upper)
+    converted = {"a": "X", "b": ["Y"], "c": {"K": "Z"}}
+    assert converter.arrow_value(value, row) == converted
+
+
+def test_python_values_are_as_to_pylist():
+    """Of each kind of type, with nulls at each level: whole, sliced, in chunks and empty"""
+    utc = dt.UTC
+    struct = pa.struct(
+        [
+            ("a", pa.int64()),
+            ("when", pa.timestamp("us", tz="UTC")),
+            ("tags", pa.list_(pa.string())),
+            ("m", pa.map_(pa.string(), pa.float64())),
+        ]
+    )
+    when = dt.datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=utc)
+    early = dt.datetime(1960, 12, 31, 23, 59, 59, 999999, tzinfo=utc)
+    rows = [
+        {"a": 1, "when": when, "tags": ["x", None], "m": {"k": 1.0, "j": None}},
+        None,
+        {"a": None, "when": None, "tags": None, "m": None},
+        {"a": -5, "when": early, "tags": [], "m": {}},
+    ]
+    naive = [
+        dt.datetime(2026, 1, 1, 0, 0, 0, 1),
+        None,
+        dt.datetime.min,
+        dt.datetime.max,
+    ]
+    columns = {
+        "struct": pa.array(rows, struct),
+        "naive": pa.array(naive, pa.timestamp("us")),
+        "structs": pa.array([[rows[0], None], None, [], [rows[3]]], pa.list_(struct)),
+        "lists": pa.array(
+            [{"a": [1, 2]}, None, {}, {"b": None, "c": []}],
+            pa.map_(pa.string(), pa.list_(pa.int64())),
+        ),
+        "large": pa.array(
+            [[{"a": 1.0}], None, [], [{}]], pa.large_list(struct[3].type)
+        ),
+        "decimal": pa.array(
+            [Decimal("1.50"), None, Decimal(0), Decimal(-2)], pa.decimal128(9, 2)
+        ),
+        "ms": pa.array([when, None, early, None], pa.timestamp("ms", tz="UTC")),
+        "paris": pa.array(
+            [when, None, early, None], pa.timestamp("us", tz="Europe/Paris")
+        ),
+        "date": pa.array([dt.date(2026, 1, 1), None, dt.date.min, dt.date.max]),
+        "time": pa.array([dt.time(1, 2, 3, 4), None, dt.time.min, dt.time.max]),
+        "bytes": pa.array([b"\x00", None, b"", b"x"]),
+        "duration": pa.array([dt.timedelta(microseconds=5), None, None, None]),
+        "empty": pa.array([{}, None, {}, {}], pa.struct([])),
+    }
+    table = pa.table(columns)
+    chunks = pa.concat_tables([table.slice(2, 2), table.slice(0, 3)])
+    for value in (table, table.slice(1, 2), table.slice(0, 0), chunks):
+        assert python_values(value) == value.to_pylist(maps_as_pydicts="strict")
+        for name in columns:
+            made = python_values(value[name])
+            expected = value[name].to_pylist(maps_as_pydicts="strict")
+            assert made == expected, name
+            assert [type(v) for v in made] == [type(v) for v in expected], name
+
+    # Of the time zone pyarrow gives
+    assert (
+        python_values(table)[0]["struct"]["when"].tzinfo
+        is table.to_pylist()[0]["struct"]["when"].tzinfo
+    )
+    # And refused as it does, of a map with a key twice
+    twice = pa.MapArray.from_arrays([0, 2], ["a", "a"], [1, 2])
+    with pytest.raises(KeyError, match="duplicate keys"):
+        python_values(twice)
 
 
 def test_arrow_schema_of_non_struct_raises():

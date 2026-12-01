@@ -12,7 +12,7 @@ class PersistableId:
     At least one of typ and registered_name must be supplied; the other is resolved
     lazily from the TypeRegistry."""
 
-    __slots__ = ("__registered_name", "__typ", "name")
+    __slots__ = ("__hash", "__registered_name", "__typ", "name")
 
     def __init__(
         self, name: str, *, typ: type | None = None, registered_name: str | None = None
@@ -21,6 +21,8 @@ class PersistableId:
             raise TypeError("One of typ or registered_name must be supplied")
 
         self.name = name
+        # Kept, as ids are hashed many times over in a read or a write
+        self.__hash = hash(name)
         self.__typ = typ
         self.__registered_name = registered_name
 
@@ -50,7 +52,7 @@ class PersistableId:
         )
 
     def __hash__(self) -> int:
-        return hash(self.name)
+        return self.__hash
 
     def __str__(self) -> str:
         return f"{self.registered_name}/{self.name}"
