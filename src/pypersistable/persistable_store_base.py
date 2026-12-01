@@ -205,10 +205,13 @@ class PersistableStoreBase(PersistableStore):
                     object_id, references = self._ids(result)
                     object_id = PersistableId.parse(object_id)
                     results[object_id] = (typ, result)
-                    # But for those the resolver was given
-                    graph[object_id] = (
-                        set(map(PersistableId.parse, references)) - given.keys()
-                    )
+                    # But for those the resolver was given: each looked up, as subtracting given's keys would hash
+                    # them all, for every result
+                    graph[object_id] = {
+                        r
+                        for r in map(PersistableId.parse, references)
+                        if r not in given
+                    }
                     to_fetch |= graph[object_id]
 
             # Not those found, but again any not: a concurrent write may have written them since

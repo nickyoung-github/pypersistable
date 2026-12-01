@@ -18,6 +18,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
+from itertools import pairwise
 from types import NoneType, UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
@@ -81,6 +82,7 @@ class ArrowConverter:
         }
         self.__schemas: dict[type, pa.Schema] = {}
         self.__to_arrow: dict[type, Callable[[Any], Any] | None] = {}
+        self.__converters: dict[pa.DataType, Callable[[Any], Any]] = {}
 
     def add_type(
         self,
@@ -170,51 +172,108 @@ class ArrowConverter:
         which pyarrow would otherwise silently treat as UTC, and for a time zone aware time, whose time zone pyarrow would
         silently drop.
         """
-        if value is None:
-            return None
+        return self.__converter(arrow_type)(value)
+
+    def __converter(self, arrow_type: pa.DataType) -> Callable[[Any], Any]:
+        """What converts values for arrow_type, as arrow_value does: made once for the type, so that a value is not
+        asked what its type cannot need"""
+        if (convert := self.__converters.get(arrow_type)) is not None:
+            return convert
+
+        # A value of one of these, where no struct, list or map is stored, is as pyarrow accepts it
+        plain = frozenset(
+            typ
+            for typ in (str, int, float, bool, bytes, NoneType)
+            if (entry := self.__type_entry(typ)) is None or entry[1] is None
+        )
+
+        def member(typ: pa.DataType) -> tuple[Callable[[Any], Any], bool]:
+            return self.__converter(typ), not pa.types.is_nested(typ)
+
         if pa.types.is_struct(arrow_type):
-            if isinstance(value, tuple | list):
-                # A tuple of given items: see python_value
-                value = {str(i): v for i, v in enumerate(value)}
-            return {
-                f.name: self.arrow_value(value.get(f.name), f.type) for f in arrow_type
-            }
-        if pa.types.is_map(arrow_type):
-            key_type, item_type = arrow_type.key_type, arrow_type.item_type
-            items = {
-                self.arrow_value(k, key_type): self.arrow_value(v, item_type)
-                for k, v in value.items()
-            }
-            return dict(sorted(items.items(), key=lambda item: item[0]))
-        if pa.types.is_list(arrow_type):
-            items = [self.arrow_value(v, arrow_type.value_type) for v in value]
-            return sorted(items) if isinstance(value, AbstractSet) else items
-        if isinstance(value, Enum):
-            value = value.value
+            members = [(f.name, *member(f.type)) for f in arrow_type]
 
-        typ = type(value)
-        if typ not in self.__to_arrow:
-            entry = self.__type_entry(typ)
-            self.__to_arrow[typ] = entry[1] if entry is not None else None
-        if (to_arrow := self.__to_arrow[typ]) is not None:
-            value = to_arrow(value)
+            def struct(value: Any) -> Any:
+                if value is None:
+                    return None
+                if isinstance(value, tuple | list):
+                    # A tuple of given items: see python_value
+                    value = {str(i): v for i, v in enumerate(value)}
+                get = value.get
+                return {
+                    name: v if leaf and type(v) in plain else convert(v)
+                    for name, convert, leaf in members
+                    for v in (get(name),)
+                }
 
-        # Checked once converted: a registered type may convert to either
-        if (
-            isinstance(value, dt.datetime)
-            and pa.types.is_timestamp(arrow_type)
-            and arrow_type.tz is not None
-            and value.utcoffset() is None
-        ):
-            raise ValueError(
-                f"Naive datetime {value} for a time zone aware timestamp: use NaiveDatetime for no time zone"
+            convert = struct
+        elif pa.types.is_map(arrow_type):
+            (key, key_leaf), (item, item_leaf) = (
+                member(arrow_type.key_type),
+                member(arrow_type.item_type),
             )
-        if isinstance(value, dt.time) and value.tzinfo is not None:
-            # Not converted to UTC: without a date, a time's offset may be unknown, e.g. for a ZoneInfo
-            raise ValueError(
-                f"Time zone aware time {value}: {arrow_type} has no time zone"
-            )
-        return value
+
+            def mapping(value: Any) -> Any:
+                if value is None:
+                    return None
+                items = {
+                    k if key_leaf and type(k) in plain else key(k): v
+                    if item_leaf and type(v) in plain
+                    else item(v)
+                    for k, v in value.items()
+                }
+                return dict(sorted(items.items(), key=lambda item: item[0]))
+
+            convert = mapping
+        elif pa.types.is_list(arrow_type):
+            item, item_leaf = member(arrow_type.value_type)
+
+            def items(value: Any) -> Any:
+                if value is None:
+                    return None
+                items = [
+                    v if item_leaf and type(v) in plain else item(v) for v in value
+                ]
+                return sorted(items) if isinstance(value, AbstractSet) else items
+
+            convert = items
+        else:
+            aware = pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None
+            converters = self.__to_arrow
+
+            def scalar(value: Any) -> Any:
+                if value is None:
+                    return None
+                if isinstance(value, Enum):
+                    value = value.value
+
+                typ = type(value)
+                if typ not in converters:
+                    entry = self.__type_entry(typ)
+                    converters[typ] = entry[1] if entry is not None else None
+                if (to_arrow := converters[typ]) is not None:
+                    value = to_arrow(value)
+
+                # Checked once converted: a registered type may convert to either
+                if (
+                    aware
+                    and isinstance(value, dt.datetime)
+                    and value.utcoffset() is None
+                ):
+                    raise ValueError(
+                        f"Naive datetime {value} for a time zone aware timestamp: use NaiveDatetime for no time zone"
+                    )
+                if isinstance(value, dt.time) and value.tzinfo is not None:
+                    # Not converted to UTC: without a date, a time's offset may be unknown, e.g. for a ZoneInfo
+                    raise ValueError(
+                        f"Time zone aware time {value}: {arrow_type} has no time zone"
+                    )
+                return value
+
+            convert = scalar
+
+        self.__converters[arrow_type] = convert
+        return convert
 
     def struct_fields(self, typ: type) -> Mapping[str, Any] | None:
         """The field type hints of a struct-like type, else None"""
@@ -239,6 +298,7 @@ class ArrowConverter:
     def __changed(self):
         self.__schemas.clear()
         self.__to_arrow.clear()
+        self.__converters.clear()
 
 
 def _is_tuple(arrow_type: pa.DataType) -> bool:
@@ -259,6 +319,55 @@ def holds_tuples(arrow_type: pa.DataType) -> bool:
     return pa.types.is_struct(arrow_type) and any(
         holds_tuples(f.type) for f in arrow_type
     )
+
+
+def python_values(values: pa.Table | pa.ChunkedArray | pa.Array) -> list[Any]:
+    """The values of an arrow array, or the rows of a table, as its to_pylist(maps_as_pydicts="strict") gives them:
+    made a column at a time, which is several times faster of what holds structs, lists, maps or instants"""
+    if isinstance(values, pa.Table):
+        values = values.to_struct_array()
+    if isinstance(values, pa.ChunkedArray):
+        return [v for chunk in values.chunks for v in python_values(chunk)]
+
+    arrow_type = values.type
+    if pa.types.is_struct(arrow_type):
+        names = [f.name for f in arrow_type]
+        fields = [python_values(values.field(i)) for i in range(len(names))]
+        # A struct of no fields has no column to give its length
+        made = [dict(zip(names, row, strict=True)) for row in zip(*fields, strict=True)]
+        made = made if fields else [{} for _ in range(len(values))]
+    elif pa.types.is_list(arrow_type) or pa.types.is_map(arrow_type):
+        spans = list(pairwise(values.offsets.to_pylist()))
+        if pa.types.is_list(arrow_type):
+            items = python_values(values.values)
+            made = [items[start:end] for start, end in spans]
+        else:
+            keys, items = python_values(values.keys), python_values(values.items)
+            made = [dict(zip(keys[s:e], items[s:e], strict=True)) for s, e in spans]
+            if any(len(m) != e - s for m, (s, e) in zip(made, spans, strict=True)):
+                # A key held twice, which pyarrow raises of
+                return values.to_pylist(maps_as_pydicts="strict")
+    elif (
+        pa.types.is_timestamp(arrow_type)
+        and arrow_type.unit == "us"
+        and arrow_type.tz in (None, "UTC")
+    ):
+        # As pyarrow gives it, so of its time zone
+        epoch = pa.scalar(0, arrow_type).as_py()
+        return [
+            None if v is None else epoch + dt.timedelta(microseconds=v)
+            for v in values.cast(pa.int64()).to_pylist()
+        ]
+    elif pa.types.is_nested(arrow_type):
+        return values.to_pylist(maps_as_pydicts="strict")
+    else:
+        # Not as above, which pyarrow is many times slower to give even of what holds no map
+        return values.to_pylist()
+
+    if values.null_count:
+        valid = values.is_valid().to_pylist()
+        made = [v if ok else None for v, ok in zip(made, valid, strict=True)]
+    return made
 
 
 def python_value(value: Any, arrow_type: pa.DataType) -> Any:

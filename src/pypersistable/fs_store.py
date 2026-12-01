@@ -17,7 +17,13 @@ from orjson import dumps, loads
 from pydantic import ValidationError
 from pydantic_addons import AS_STRUCT, DiscriminatedMarker, tag
 
-from .arrow import ArrowConverter, UnsupportedTypeError, holds_tuples, python_value
+from .arrow import (
+    ArrowConverter,
+    UnsupportedTypeError,
+    holds_tuples,
+    python_value,
+    python_values,
+)
 from .persistable import Persistable
 from .persistable_id import PersistableId
 from .persistable_store_base import PersistableStoreBase, _check_json, _DataRecord
@@ -318,7 +324,7 @@ class FSStore(PersistableStoreBase):
                     stacklevel=2,
                 )
 
-        records = pa.table(columns).cast(schema).to_pylist(maps_as_pydicts="strict")
+        records = python_values(pa.table(columns).cast(schema))
 
         record_type = pa.struct(schema)
         records = [
