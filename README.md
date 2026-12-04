@@ -128,7 +128,8 @@ over records, which its subclasses store and query. Each record holds the object
 its `_references` (the ids of the objects it references) and the object itself, as `_data`. The fields are prefixed
 with `_` so that a store may hold them alongside the object's own fields.
 
-Two stores are provided: `FSStore`, below, and `SQLStore`, in a SQL database (see [SQL](#sql)).
+Three stores are provided: `FSStore`, below, `DeltaStore`, an `FSStore` of Delta tables (see [Delta](#delta)), and
+`SQLStore`, in a SQL database (see [SQL](#sql)).
 
 `FSStore` writes objects into directories, formed
 from the store's root, the `TypeRegistry` root and registered name.
@@ -442,6 +443,39 @@ On its first write of a type, it compares the column types with the table's, rai
 any has changed, reads its latest object with the type, and adds columns for added fields. Rows written before a
 field was added hold NULL, which, other than for the fields in `_nulls`, reads as the field's default. Removed
 fields' columns are kept, and ignored. Changes within JSON columns are checked only by reading the latest object.
+
+### Delta
+`DeltaStore` (in `pypersistable.delta_store`: install `pypersistable[delta]`) is an `FSStore` of Parquet whose files are
+those of [Delta Lake](https://delta.io) tables, written with [delta-rs](https://delta-io.github.io/delta-rs/). It is
+tested on a local file system only.
+
+```python
+from pypersistable.delta_store import DeltaStore
+
+store = DeltaStore("file:///users/hades/ObjectStore")
+store.compact()  # e.g. nightly
+```
+
+- Each type has a table for each schema it has been written with, in the type's directory, named by a hash of the
+  schema, which is recorded beside it in an `.arrowschema` file. So a type whose schema has changed is written to a new
+  table, and objects written before a field was added, being of a table without it, read as its default, however
+  their files have since been merged. Schema changes are checked as `FSStore` checks them
+- `compact()` merges the files of each table into one, which is faster to read. `vacuum()` deletes those merged, once
+  older than `retention_hours`: by default Delta's, a week, as they may still be being read
+- Delta has no type for a `time` or a `timedelta`, which are stored as their microseconds: querying by one raises an
+  `UnsupportedTypeError`
+- A write is a commit to the table of each type written, in the order in which `FSStore` writes files: atomic for each
+  type, not for several. Before each commit, the latest versions of its objects are checked, across the type's tables,
+  and the commit is refused, and they are checked again, if its table has changed since. So a write conflicting with a
+  concurrent one raises `WriteConflictError`, as does one begun before a concurrent write of its objects, even if
+  forcing an overwrite, as its entry time is earlier. Entry times are from writers' clocks, so keep them synchronised
+- Not detected: concurrent writes of an object by writers whose versions of its type differ, as each commits to its
+  own schema's table. The later entry time is then the latest version
+- `storage_options` are passed to delta-rs, e.g. the credentials of an object store: it does not use fsspec, so each
+  needs them
+- Tables are read as they are written here: their files are taken from the Delta log and read as `FSStore` reads its
+  own. One changed by another writer to use features of Delta which change how files are read, e.g. deletion vectors
+  or column mapping, would not be read correctly
 
 ## Validating dataclasses
 >`ValidatingDataclassMeta` can be used independently of the `Persistable` framework

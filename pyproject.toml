@@ -33,6 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "alembic>=1.13",
+    "deltalake>=1.7",
     "psycopg[binary]>=3",
     "pytest",
     "pytest-cov",
@@ -41,6 +42,9 @@ test = [
 sql = [
     "alembic>=1.13",
     "sqlalchemy>=2",
+]
+delta = [
+    "deltalake>=1.7",
 ]
 
 [project.urls]

@@ -7,12 +7,21 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from pypersistable import FSStore, PersistableStoreBase, RecordFormat, TypeRegistry
+from pypersistable.delta_store import DeltaStore
 from pypersistable.sql_store import SQLStore
 
 # A PostgreSQL database to test SQLStore with too, e.g. postgresql+psycopg://postgres@localhost/postgres. Each test
 # uses its own schema in it
 POSTGRES_URL = os.environ.get("PYPERSISTABLE_TEST_POSTGRES_URL")
-STORE_KINDS = ("Json", "Parquet", "SQLite", *(("PostgreSQL",) if POSTGRES_URL else ()))
+STORE_KINDS = (
+    "Json",
+    "Parquet",
+    "Delta",
+    "SQLite",
+    *(("PostgreSQL",) if POSTGRES_URL else ()),
+)
+# Those which store Parquet
+PARQUET = ("Parquet", "Delta")
 
 
 @pytest.fixture(scope="session")
@@ -37,6 +46,8 @@ def make_store(
         yield lambda **kwargs: FSStore(
             f"file://{tmp_path}", record_format=RecordFormat[store_kind], **kwargs
         )
+    elif store_kind == "Delta":
+        yield lambda **kwargs: DeltaStore(f"file://{tmp_path}", **kwargs)
     elif store_kind == "SQLite":
         engine = create_engine(f"sqlite:///{tmp_path}/store.db")
         yield lambda **kwargs: SQLStore(engine, **kwargs)
