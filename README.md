@@ -337,20 +337,30 @@ wish to back-date a change to an order.
 
 ### Schema evolution
 Fields may be added to a type, with defaults, which apply when reading objects written before they were added.
-Changing a field's type is not supported, nor is removing (or renaming) a field of a type which forbids extra fields
-(pydantic's `extra="forbid"`): its persisted objects could no longer be read. Otherwise, a removed field's persisted
-data is ignored when read (for Parquet, with a warning, once per file).
+Changing a field's type is not supported, nor is removing (or renaming) a field: writing a type which lacks a field
+its persisted objects hold raises an `IncompatibleSchemaError`, unless none of the type are persisted.
 
-`FSStore` checks this on its first write of a type, if the type's JSON schema differs from the latest recorded for it
-(in a `.jsonschema` file, named like the data files, in the type's directory). It reads, with the type, the latest
-object written under each recorded schema (and any written before the first), and for Parquet compares the type's
-schema with that of each persisted file. It raises an `IncompatibleSchemaError` if any is incompatible, else records
-the new schema.
+A type of a schema written before, e.g. in a process yet to be upgraded, is an earlier version of the type, not one
+with fields removed. It reads objects written by a later version without the fields it lacks (for Parquet, with a
+warning; a type which forbids extra fields, pydantic's `extra="forbid"`, raises its `ValidationError` otherwise). It
+may write, but not over a version holding fields it lacks, which would be lost: that raises an
+`IncompatibleSchemaError` too.
+
+`FSStore` checks this on its first write of a type, unless the type's JSON schema is the latest recorded for it
+(in a `.jsonschema` file, named like the data files, in the type's directory) or one recorded earlier. It reads, with
+the type, the latest object written under each recorded schema (and any written before the first), and for Parquet
+compares the type's schema with that of each persisted file. It raises an `IncompatibleSchemaError` if any is
+incompatible, else records the new schema.
 
 As it reads one object per schema, it may miss incompatibilities in fields which happen to be empty (e.g. `None`) in
-that object. Validation of JSON is lax, so some type changes, e.g. from `int` to `float`, are compatible.
+that object: for JSON, which has no schema to compare, also a removed field. Validation of JSON is lax, so some type
+changes, e.g. from `int` to `float`, are compatible.
 
-Reading objects with a type whose schema has changed incompatibly, before any write has checked it, raises too: for
+Whether a version written over holds fields its type lacks is known, for Parquet, from its file, on every write. For
+JSON, as for `SQLStore`, only a type found to be an earlier version on a store's first write of it is checked: so
+not by a store which first wrote it before the later version did.
+
+Reading objects with a type whose field types have changed, before any write has checked it, raises too: for
 Parquet an `IncompatibleSchemaError`, naming the changed fields of the file, and for JSON pydantic's
 `ValidationError`.
 
@@ -439,10 +449,12 @@ store = SQLStore(
   So does one begun before a concurrent write of its objects, even if forcing an overwrite, as its entry time is
   earlier. Entry times are from writers' clocks, so keep them synchronised
 
-On its first write of a type, it compares the column types with the table's, raising an `IncompatibleSchemaError` if
-any has changed, reads its latest object with the type, and adds columns for added fields. Rows written before a
-field was added hold NULL, which, other than for the fields in `_nulls`, reads as the field's default. Removed
-fields' columns are kept, and ignored. Changes within JSON columns are checked only by reading the latest object.
+On its first write of a type, unless the type's JSON schema is the latest recorded for it (in a `_schemas` table) or
+one recorded earlier, it compares the column types with the table's, raising an `IncompatibleSchemaError` if any
+has changed, or if the table has a column for a field the type lacks, reads its latest object with the type, adds
+columns for added fields and records the schema. Rows written before a field was added hold NULL, which, other than
+for the fields in `_nulls`, reads as the field's default. Changes within JSON columns are checked only by reading the
+latest object.
 
 ### Delta
 `DeltaStore` (in `pypersistable.delta_store`: install `pypersistable[delta]`) is an `FSStore` of Parquet whose files are

@@ -50,22 +50,23 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.sql.expression import ColumnElement, cast
+from sqlalchemy.sql.expression import ColumnElement, cast, column
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from .arrow import ArrowConverter, UnsupportedTypeError
-from .fs_store import IncompatibleSchemaError, persistable_arrow_converter
+from .fs_store import persistable_arrow_converter
 from .persistable import Persistable
 from .persistable_id import PersistableId
-from .persistable_store import WriteConflictError
+from .persistable_store import IncompatibleSchemaError, WriteConflictError
 from .persistable_store_base import (
     ObjectRecord,
     PersistableStoreBase,
     _check_json,
     _DataRecord,
+    _lost,
 )
 from .query import Member, build
-from .reference import RESOLVER, ReferenceResolver
+from .reference import COLLECTOR, RESOLVER, ReferenceCollector, ReferenceResolver
 from .type_registry import TypeRegistry
 from .typed_cache import type_adapter
 
@@ -73,6 +74,8 @@ _RECORD_FIELDS = frozenset(f.name for f in fields(ObjectRecord))
 # The data fields of a row which are None, so that its other NULLs are fields absent when it was written, e.g. added
 # since: they read as their defaults
 _NULLS = "_nulls"
+# Of a record as read: the fields its row holds which its type lacks
+_UNKNOWN = "_unknown"
 _JSON = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 # An object id, as a key: of bounded length, as some databases require
 _KEY = String(255)
@@ -183,10 +186,20 @@ class SQLStore(PersistableStoreBase):
             Column("_object_id", _KEY, primary_key=True),
             Column("_entry_time", _UTCDateTime(), nullable=False),
         )
+        # The schemas each type has been written with, by its table
+        self.__schemas = Table(
+            "_schemas",
+            MetaData(schema=schema),
+            Column("_type", _KEY, primary_key=True),
+            Column("_recorded", _UTCDateTime(), primary_key=True),
+            Column("_schema", _JSON, nullable=False),
+        )
         self.__tables: dict[type[Persistable], Table] = {}
         # Of the tables known to exist. A redefined type is checked again, as for FSStore
         self.__columns: dict[type[Persistable], Mapping[str, TypeEngine]] = {}
         self.__checked: set[type[Persistable]] = set()
+        # Those of them which are earlier versions of themselves: of a schema recorded, but not the latest
+        self.__earlier: set[type[Persistable]] = set()
 
     def __repr__(self) -> str:
         # Its password, if any, hidden
@@ -269,6 +282,9 @@ class SQLStore(PersistableStoreBase):
             for c in table.columns
             if c.name in persisted
         ]
+        if typ in self.__earlier:
+            # And those a later version of the type has added: which its records are told to hold
+            columns += [column(c) for c in persisted if c not in table.c]
         return [
             self.__json(table, row._mapping)
             for row in conn.execute(query(table, columns))
@@ -284,6 +300,11 @@ class SQLStore(PersistableStoreBase):
                 continue
             # A str, not SQLAlchemy's subclass of it, which orjson rejects as a key
             name = str(name)
+            if name not in table.c:
+                # Of a later version of the type: not read, but said to be held
+                if value is not None or name in nulls:
+                    record.setdefault(_UNKNOWN, []).append(name)
+                continue
             target = record if name in _RECORD_FIELDS else data
             if value is not None:
                 target[name] = (
@@ -300,15 +321,12 @@ class SQLStore(PersistableStoreBase):
         row = dict.fromkeys(table.columns.keys())
         row.update((k, v) for k, v in record.items() if k != "_data")
         row[_NULLS] = [k for k, v in data.items() if v is None] or None
-        for column in table.columns:
-            if (
-                column.name not in _RECORD_FIELDS
-                and (value := data.get(column.name)) is not None
-            ):
-                row[column.name] = (
+        for c in table.columns:
+            if c.name not in _RECORD_FIELDS and (value := data.get(c.name)) is not None:
+                row[c.name] = (
                     to_jsonable_python(value, bytes_mode="base64")
-                    if _is_json(column)
-                    else self.__arrow.arrow_value(value, column.info["arrow_type"])
+                    if _is_json(c)
+                    else self.__arrow.arrow_value(value, c.info["arrow_type"])
                 )
         return row
 
@@ -422,49 +440,98 @@ class SQLStore(PersistableStoreBase):
         for typ in types - self.__checked:
             with self.__engine.begin() as conn:
                 self.__latest.create(conn, checkfirst=True)
+                self.__schemas.create(conn, checkfirst=True)
                 self.__check_schema(conn, typ)
             self.__checked.add(typ)
 
     def __check_schema(self, conn: Connection, typ: type[Persistable]):
         """
-        On this store's first write of typ: creates its table, else checks it can read the objects persisted, adding
-        the columns of fields added since they were written
+        On this store's first write of typ: creates its table, else, unless typ is of the latest schema recorded for
+        it, or of one recorded earlier (an earlier version of itself, which may write, but not over what a later one
+        has), checks that it holds every field persisted and can read the objects persisted, adds the columns of
+        fields added since they were written, and records its schema
         """
-        table = self.__table(typ)
+        table, schemas = self.__table(typ), self.__schemas
         self.__columns.pop(typ, None)  # As now, e.g. if since changed by another store
+        schema = self._json_schema(typ)
         if (persisted := self.__persisted(conn, typ)) is None:
             table.create(conn)
-            return
+        else:
+            recorded = conn.scalars(
+                select(schemas.c._schema)
+                .where(schemas.c._type == table.name)
+                .order_by(schemas.c._recorded.desc())
+            ).all()
+            if recorded[:1] == [schema]:
+                return
+            if schema in recorded:
+                self.__earlier.add(typ)
+                return
 
-        dialect = conn.dialect
-        changed = [
-            f"{c.name} is {ours}, but {theirs} when persisted"
-            for c in table.columns
-            if c.name in persisted
-            and (ours := c.type.compile(dialect))
-            != (theirs := persisted[c.name].compile(dialect))
-        ]
-        if changed:
-            raise IncompatibleSchemaError(f"{typ.__qualname__}: {'; '.join(changed)}")
-
-        def latest(table: Table, columns: Sequence[ColumnElement]) -> Select:
-            return select(*columns).order_by(table.c._entry_time.desc()).limit(1)
-
-        for result in self.__records(conn, typ, latest):
-            try:
-                self._validate(typ, result, ReferenceResolver(resolve=False))
-            except ValidationError as e:
+            dialect = conn.dialect
+            problems = [
+                f"{c.name} is {ours}, but {theirs} when persisted"
+                for c in table.columns
+                if c.name in persisted
+                and (ours := c.type.compile(dialect))
+                != (theirs := persisted[c.name].compile(dialect))
+            ] + [f"{c} has been removed" for c in persisted if c not in table.c]
+            if problems:
                 raise IncompatibleSchemaError(
-                    f"{typ.__qualname__} cannot read its latest object: {e}"
-                ) from None
-
-        operations = Operations(MigrationContext.configure(conn))
-        for c in table.columns:
-            if c.name not in persisted:
-                operations.add_column(
-                    table.name, Column(c.name, c.type), schema=self.__schema
+                    f"{typ.__qualname__}: {'; '.join(problems)}"
                 )
-        self.__columns.pop(typ)
+
+            def latest(table: Table, columns: Sequence[ColumnElement]) -> Select:
+                return select(*columns).order_by(table.c._entry_time.desc()).limit(1)
+
+            for result in self.__records(conn, typ, latest):
+                try:
+                    record = self._validate(
+                        typ, result, ReferenceResolver(resolve=False)
+                    )
+                except ValidationError as e:
+                    raise IncompatibleSchemaError(
+                        f"{typ.__qualname__} cannot read its latest object: {e}"
+                    ) from None
+                # Within JSON columns, which have no schema to compare: only this object's fields
+                if removed := self.__lost(result, record):
+                    raise IncompatibleSchemaError(
+                        f"{typ.__qualname__}: {'; '.join(f'{r} has been removed' for r in removed)}"
+                    )
+
+            operations = Operations(MigrationContext.configure(conn))
+            for c in table.columns:
+                if c.name not in persisted:
+                    operations.add_column(
+                        table.name, Column(c.name, c.type), schema=self.__schema
+                    )
+            self.__columns.pop(typ)
+
+        conn.execute(
+            insert(schemas),
+            {
+                "_type": table.name,
+                "_recorded": dt.datetime.now(dt.UTC),
+                "_schema": schema,
+            },
+        )
+
+    @staticmethod
+    def __lost(result: bytes, record: _DataRecord) -> list[str]:
+        """The fields of a result which are not of the record it was validated as, or which its row holds besides"""
+        persisted = loads(result)
+        unknown = persisted.pop(_UNKNOWN, ())
+        # As JSON, as persisted is, with what it references as ids
+        read = type_adapter(type(record)).dump_python(
+            record, mode="json", context={COLLECTOR: ReferenceCollector()}
+        )
+        return [*unknown, *dict.fromkeys(_lost(persisted, read))]
+
+    def _unknown(
+        self, typ: type[Persistable], result: Any, record: _DataRecord
+    ) -> Iterable[str]:
+        # Only an earlier version of a type can lack what is persisted
+        return self.__lost(result, record) if typ in self.__earlier else ()
 
     def _write(
         self,

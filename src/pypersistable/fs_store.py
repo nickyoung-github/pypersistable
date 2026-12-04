@@ -5,7 +5,7 @@ from enum import Enum, auto
 from itertools import pairwise
 from pathlib import PurePosixPath
 from types import NoneType, UnionType
-from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 from uuid import uuid4
 
 import duckdb
@@ -26,8 +26,20 @@ from .arrow import (
 )
 from .persistable import Persistable
 from .persistable_id import PersistableId
-from .persistable_store_base import PersistableStoreBase, _check_json, _DataRecord
-from .reference import RESOLVER, ReferenceResolver, _Reference
+from .persistable_store import IncompatibleSchemaError
+from .persistable_store_base import (
+    PersistableStoreBase,
+    _check_json,
+    _DataRecord,
+    _lost,
+)
+from .reference import (
+    COLLECTOR,
+    RESOLVER,
+    ReferenceCollector,
+    ReferenceResolver,
+    _Reference,
+)
 from .type_registry import TypeRegistry
 from .typed_cache import type_adapter
 
@@ -142,29 +154,17 @@ def _members(hint: Any, metadata: tuple[Any, ...]) -> dict[str, Any] | None:
     return {tag(member): member for member in get_args(hint)}
 
 
-def _unwrap(hint: Any) -> tuple[Any, tuple[Any, ...]]:
-    # The type and Annotated metadata of a hint, which, if a union, is persisted: so is T | None, or the union of
-    # the members of a DiscriminatedUnion
-    metadata = ()
-    while True:
-        if get_origin(hint) is Annotated:
-            hint, *extra = get_args(hint)
-            metadata += tuple(extra)
-        elif get_origin(hint) in (Union, UnionType) and not any(
-            isinstance(m, DiscriminatedMarker) for m in metadata
-        ):
-            hint = next(a for a in get_args(hint) if a is not NoneType)
-        else:
-            return hint, metadata
+class _Holding(dict):
+    """A record read of a Parquet file which holds fields its type lacks: unknown"""
+
+    def __init__(self, record: dict[str, Any], unknown: list[str]):
+        super().__init__(record)
+        self.unknown = unknown
 
 
 class RecordFormat(Enum):
     Json = auto()
     Parquet = auto()
-
-
-class IncompatibleSchemaError(TypeError):
-    """A type's schema is incompatible with that of its persisted objects: a field was removed or its type changed"""
 
 
 class FSStore(PersistableStoreBase):
@@ -186,11 +186,12 @@ class FSStore(PersistableStoreBase):
         self._conn.register_filesystem(self._fs)
         # Schemas of Parquet files by path, which are never rewritten
         self.__file_types: dict[str, pa.StructType] = {}
-        self.__checked_files: set[str] = (
-            set()
-        )  # Compatible, ignored fields warned of, when read
+        # The fields which each Parquet file read, so compatible, holds and its type lacks
+        self.__unknown: dict[str, list[str]] = {}
         # Types whose schemas have been checked, on their first write. A redefined type is checked again
         self.__checked_types: set[type[Persistable]] = set()
+        # Those of them which are earlier versions of themselves: of a schema recorded, but not the latest
+        self.__earlier: set[type[Persistable]] = set()
 
     @property
     def record_format(self) -> RecordFormat:
@@ -210,42 +211,15 @@ class FSStore(PersistableStoreBase):
     def __differences(
         self, typ: type[Persistable], file: str
     ) -> tuple[list[str], list[str]]:
-        """The incompatible and the ignored (removed, but allowed as extra) fields of a Parquet file of typ"""
-        record_type = self.record_type(typ)
-        incompatible, ignored = [], []
-        arrow_type = pa.struct(self._arrow.arrow_schema(record_type))
+        """Of a Parquet file of typ: the fields whose types have changed, and those which typ lacks"""
+        arrow_type = pa.struct(self._arrow.arrow_schema(self.record_type(typ)))
+        changed, unknown = [], []
         for path, change in _differences(arrow_type, self._file_type(file)):
-            name = ".".join(path)
-            if change is not None:
-                incompatible.append(f"{name} is {change}")
-            elif self.__allows_extra(record_type, path[:-1]):
-                ignored.append(name)
+            if change is None:
+                unknown.append(".".join(path))
             else:
-                incompatible.append(f"{name} has been removed")
-        return incompatible, ignored
-
-    def __allows_extra(self, hint: Any, path: tuple[str, ...]) -> bool:
-        # Whether the struct-like type at path (as from _differences) within hint allows extra fields
-        for segment in path:
-            hint, metadata = _unwrap(hint)
-            if (members := _members(hint, metadata)) is not None:
-                hint = members[segment]
-            elif get_origin(hint) in (dict, Mapping):
-                hint = get_args(hint)[segment == "value"]
-            elif get_origin(hint) is tuple and Ellipsis not in get_args(hint):
-                hint = get_args(hint)[int(segment)]  # Of given items: a struct of them
-            elif get_origin(hint) is not None:
-                hint = get_args(hint)[0]  # A collection
-            else:
-                hint = self._arrow.struct_fields(hint)[segment]  # pyright: ignore[reportOptionalSubscript]
-
-        hint, metadata = _unwrap(hint)
-        if any(isinstance(m, DiscriminatedMarker) for m in metadata):
-            return False  # A removed member's values could not be validated
-        config = getattr(hint, "model_config", None) or getattr(
-            hint, "__pydantic_config__", {}
-        )
-        return config.get("extra") != "forbid"
+                changed.append(f"{'.'.join(path)} is {change}")
+        return changed, unknown
 
     def _file_type(self, path: str) -> pa.StructType:
         if (file_type := self.__file_types.get(path)) is None:
@@ -334,20 +308,21 @@ class FSStore(PersistableStoreBase):
         }
         filenames = table["filename"].to_pylist()
         # Before casting, which would convert values whose types have changed
-        for f in set(filenames) - self.__checked_files:
-            incompatible, ignored = self.__differences(typ, f)
-            if incompatible:
+        for f in set(filenames) - self.__unknown.keys():
+            changed, unknown = self.__differences(typ, f)
+            if changed:
                 raise IncompatibleSchemaError(
-                    f"{typ.__qualname__} cannot read {f}: {'; '.join(incompatible)}"
+                    f"{typ.__qualname__} cannot read {f}: {'; '.join(changed)}"
                 )
-            self.__checked_files.add(f)
-            if ignored:
+            self.__unknown[f] = unknown
+            if unknown:
+                # E.g. added by a later version of the type
                 warnings.warn(
-                    f"{f}: ignoring {', '.join(ignored)}, removed from {typ.__qualname__}",
+                    f"Ignoring {', '.join(unknown)}, which {typ.__qualname__} lacks",
                     stacklevel=2,
                 )
 
-        records = python_values(pa.table(columns).cast(schema))
+        records: list[Any] = python_values(pa.table(columns).cast(schema))
 
         record_type = pa.struct(schema)
         records = [
@@ -356,6 +331,11 @@ class FSStore(PersistableStoreBase):
         ]
         if holds_tuples(record_type):
             records = [python_value(r, record_type) for r in records]
+        if any(self.__unknown[f] for f in set(filenames)):
+            records = [
+                _Holding(r, unknown) if (unknown := self.__unknown[f]) else r
+                for r, f in zip(records, filenames, strict=True)
+            ]
         return records
 
     def _read(
@@ -478,17 +458,27 @@ class FSStore(PersistableStoreBase):
             self.__checked_types.add(typ)
 
     def __check_schema(self, typ: type[Persistable]):
-        """On this store's first write of typ: checks it can read the objects persisted, if its schema has changed since
-        they were written, recording its new JSON schema"""
+        """On this store's first write of typ, unless of the latest schema recorded for it (in a file in its directory).
+        Of a schema recorded earlier, it is an earlier version of itself, which may write, but not over what a later one
+        has. Else it is a new one: which must hold every field persisted, as it is checked to, and its schema recorded
+        """
         directory = self._directory(typ)
         schema = self._json_schema(typ)
         versions = sorted(self._fs.glob(f"{directory}/*{_SCHEMA_SUFFIX}"))
-        if versions and loads(self._fs.cat_file(versions[-1])) == schema:
+        recorded = (loads(self._fs.cat_file(v)) for v in reversed(versions))
+        if next(recorded, None) == schema:
+            return
+        if schema in recorded:
+            self.__earlier.add(typ)
             return
 
-        if self.record_format is RecordFormat.Parquet and (
+        parquet = self.record_format is RecordFormat.Parquet
+        if parquet and (
             problems := {
-                p for f in self._files(typ) for p in self.__differences(typ, f)[0]
+                p
+                for f in self._files(typ)
+                for changed, unknown in [self.__differences(typ, f)]
+                for p in (*changed, *(f"{u} has been removed" for u in unknown))
             }
         ):
             raise IncompatibleSchemaError(
@@ -504,15 +494,37 @@ class FSStore(PersistableStoreBase):
             for start, end in pairwise([dt.datetime.min, *starts, dt.datetime.max]):
                 for result in self.__query(conn, typ, latest, [start, end]):
                     try:
-                        self._validate(typ, result, ReferenceResolver(resolve=False))
+                        record = self._validate(
+                            typ, result, ReferenceResolver(resolve=False)
+                        )
                     except ValidationError as e:
                         raise IncompatibleSchemaError(
                             f"{typ.__qualname__} cannot read its latest object written before {end}: {e}"
                         ) from None
+                    # JSON has no schema to compare: only this object's fields
+                    if not parquet and (removed := self.__lost(result, record)):
+                        raise IncompatibleSchemaError(
+                            f"{typ.__qualname__}: {'; '.join(f'{r} has been removed' for r in removed)}"
+                        )
 
         self._fs.makedirs(directory, exist_ok=True)
         filename = _filename(dt.datetime.now(dt.UTC))
         self._fs.write_bytes(f"{directory / filename}{_SCHEMA_SUFFIX}", dumps(schema))
+
+    def __lost(self, result: Any, record: _DataRecord) -> list[str]:
+        """The fields of a JSON result which are not of the record it was validated as"""
+        # What it references as ids, as persisted
+        read = self._serialise(record, {COLLECTOR: ReferenceCollector()})
+        return list(dict.fromkeys(_lost(loads(result), read)))
+
+    def _unknown(
+        self, typ: type[Persistable], result: Any, record: _DataRecord
+    ) -> Iterable[str]:
+        if self.record_format is RecordFormat.Parquet:
+            # As of its file's schema
+            return getattr(result, "unknown", ())
+        # Only an earlier version of a type can lack what is persisted
+        return self.__lost(result, record) if typ in self.__earlier else ()
 
     def _write(
         self,

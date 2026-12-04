@@ -3,7 +3,7 @@ import getpass
 import math
 import socket
 import warnings
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, make_dataclass
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
@@ -15,7 +15,11 @@ from pydantic_core import CoreSchema
 
 from .persistable import Persistable
 from .persistable_id import PersistableId
-from .persistable_store import PersistableStore, WriteConflictError
+from .persistable_store import (
+    IncompatibleSchemaError,
+    PersistableStore,
+    WriteConflictError,
+)
 from .reference import COLLECTOR, RESOLVER, ReferenceCollector, ReferenceResolver
 from .typed_cache import type_adapter
 
@@ -114,6 +118,13 @@ class PersistableStoreBase(PersistableStore):
     def _check_types(self, types: set[type[Persistable]]):
         """Called by write before reading or writing any objects of types, e.g. to check that they can be"""
 
+    def _unknown(
+        self, typ: type[Persistable], result: Any, record: _DataRecord
+    ) -> Iterable[str]:
+        """The fields which a result of _read holds and typ lacks, e.g. as added since by a later version of typ, given
+        the record it was validated as. Writing over it is refused, as it would lose them"""
+        return ()
+
     @classmethod
     @cache
     def record_type(cls, typ: type[Persistable]) -> type[_DataRecord]:
@@ -187,10 +198,12 @@ class PersistableStoreBase(PersistableStore):
         effective_time: dt.datetime,
         entry_time: dt.datetime,
         resolver: ReferenceResolver,
+        results: dict[PersistableId, tuple[type[Persistable], Any]] | None = None,
     ) -> dict[PersistableId, _DataRecord]:
-        # What was read of each object, and the objects it references: which its record holds the ids of
+        # What was read of each object, and the objects it references: which its record holds the ids of. Added to
+        # results, if given
         given = dict(resolver.resolved)
-        results: dict[PersistableId, tuple[type[Persistable], Any]] = {}
+        results = {} if results is None else results
         graph: dict[PersistableId, set[PersistableId]] = {}
         to_fetch = requested = set(object_ids)
         # A level of references at a time, as of the same times. They resolve to their latest versions, even if deleted
@@ -235,13 +248,25 @@ class PersistableStoreBase(PersistableStore):
         self,
         object_ids: Iterable[PersistableId],
         given: Mapping[PersistableId, Persistable],
-    ) -> dict[PersistableId, _DataRecord]:
+    ) -> tuple[dict[PersistableId, _DataRecord], Callable[[PersistableId], str | None]]:
         # The latest records, including deleted ones. Each holds those of given which it references, whatever their
         # versions, as comparing records needs only their ids: so the rest of what it references is read, but in a
-        # write that is only what an object referenced and no longer does
+        # write that is only what an object referenced and no longer does. And why writing over one would lose what
+        # it holds, if it would
         resolver = ReferenceResolver()
         resolver.resolved.update(given)
-        return self.__read(object_ids, dt.datetime.max, dt.datetime.max, resolver)
+        results = {}
+        current = self.__read(
+            object_ids, dt.datetime.max, dt.datetime.max, resolver, results
+        )
+
+        def loses(object_id: PersistableId) -> str | None:
+            typ, result = results[object_id]
+            if unknown := list(self._unknown(typ, result, current[object_id])):
+                return f"{object_id} holds {', '.join(unknown)}, which {typ.__qualname__} lacks"
+            return None
+
+        return current, loses
 
     @staticmethod
     def __metadata(effective_time: dt.datetime) -> dict[str, Any]:
@@ -344,7 +369,10 @@ class PersistableStoreBase(PersistableStore):
         # The ids already worked out, of the objects the current versions are given
         collector.referrer = None
 
-        current = self.__current(records, {i: objs[0] for i, objs in instances.items()})
+        current, loses = self.__current(
+            records, {i: objs[0] for i, objs in instances.items()}
+        )
+        lost: list[str] = []
         for i, stored in current.items():
             # Compare serialised data, in which references are ids: a change to a referenced object is not a change.
             # A deleted object is written even if unchanged, restoring it
@@ -357,10 +385,15 @@ class PersistableStoreBase(PersistableStore):
             ):
                 del records[i]
                 versions[i] = stored._entry_time
-            elif conflict := self.__conflict(i, instances[i], stored):
-                conflicts.append(conflict)
+            else:
+                if conflict := self.__conflict(i, instances[i], stored):
+                    conflicts.append(conflict)
+                if loss := loses(i):
+                    lost.append(loss)
 
         self.__raise_conflicts(conflicts, force_overwrite)
+        if lost:
+            raise IncompatibleSchemaError("; ".join(lost))
 
         if records:
             expected = {
@@ -393,7 +426,8 @@ class PersistableStoreBase(PersistableStore):
             instances.setdefault(obj.object_id, []).append(obj)
         self._check_types({type(objs[0]) for objs in instances.values()})
         # With what they reference, read: as persisted, which the objects given may no longer be
-        current = {i: r for i, r in self.__current(instances, {}).items() if r._active}
+        current, loses = self.__current(instances, {})
+        current = {i: r for i, r in current.items() if r._active}
         self.__raise_conflicts(
             [
                 c
@@ -402,6 +436,8 @@ class PersistableStoreBase(PersistableStore):
             ],
             force_overwrite,
         )
+        if lost := [loss for i in current if (loss := loses(i))]:
+            raise IncompatibleSchemaError("; ".join(lost))
 
         # The persisted data, not the objects', which may have been changed
         metadata = self.__metadata(effective_time)
@@ -456,6 +492,20 @@ def _batches(
             batches.append((i.typ, []))
         batches[positions[i]][1].append(records[i])
     return batches
+
+
+def _lost(persisted: Any, read: Any, path: tuple[str, ...] = ()) -> Iterator[str]:
+    """The fields of a record as persisted, in JSON, which are not of what was read of it, serialised again: so which
+    its type lacks"""
+    if isinstance(persisted, Mapping) and isinstance(read, Mapping):
+        for name, value in persisted.items():
+            if name not in read:
+                yield ".".join((*path, name))
+            else:
+                yield from _lost(value, read[name], (*path, name))
+    elif isinstance(persisted, list) and isinstance(read, list):
+        for values in zip(persisted, read, strict=False):
+            yield from _lost(*values, path)
 
 
 def _check_json(record: Mapping[str, Any]):
