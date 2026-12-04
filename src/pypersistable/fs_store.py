@@ -178,12 +178,12 @@ class FSStore(PersistableStoreBase):
         """arrow_converter: for Parquet, defaults to persistable_arrow_converter()"""
         super().__init__(require_load_of_existing)
         self.__record_format = record_format
-        self.__arrow = arrow_converter or _ARROW_CONVERTER
-        self.__fs, root = url_to_fs(url)
+        self._arrow = arrow_converter or _ARROW_CONVERTER
+        self._fs, root = url_to_fs(url)
         # fsspec's paths are /-separated for every file system, including local ones on Windows
-        self.__root = PurePosixPath(root)
-        self.__conn = duckdb.connect()
-        self.__conn.register_filesystem(self.__fs)
+        self._root = PurePosixPath(root)
+        self._conn = duckdb.connect()
+        self._conn.register_filesystem(self._fs)
         # Schemas of Parquet files by path, which are never rewritten
         self.__file_types: dict[str, pa.StructType] = {}
         self.__checked_files: set[str] = (
@@ -197,14 +197,14 @@ class FSStore(PersistableStoreBase):
         return self.__record_format
 
     def __repr__(self) -> str:
-        return f"FSStore({self.__fs.unstrip_protocol(str(self.__root))!r}, {self.record_format})"
+        return f"FSStore({self._fs.unstrip_protocol(str(self._root))!r}, {self.record_format})"
 
-    def __duckdb_path(self, path: str) -> str:
+    def _duckdb_path(self, path: str) -> str:
         # duckdb uses the registered filesystem for paths with its protocol, and its own for local paths (faster)
         return (
             path
-            if isinstance(self.__fs, LocalFileSystem)
-            else self.__fs.unstrip_protocol(path)
+            if isinstance(self._fs, LocalFileSystem)
+            else self._fs.unstrip_protocol(path)
         )
 
     def __differences(
@@ -213,8 +213,8 @@ class FSStore(PersistableStoreBase):
         """The incompatible and the ignored (removed, but allowed as extra) fields of a Parquet file of typ"""
         record_type = self.record_type(typ)
         incompatible, ignored = [], []
-        arrow_type = pa.struct(self.__arrow.arrow_schema(record_type))
-        for path, change in _differences(arrow_type, self.__file_type(file)):
+        arrow_type = pa.struct(self._arrow.arrow_schema(record_type))
+        for path, change in _differences(arrow_type, self._file_type(file)):
             name = ".".join(path)
             if change is not None:
                 incompatible.append(f"{name} is {change}")
@@ -237,7 +237,7 @@ class FSStore(PersistableStoreBase):
             elif get_origin(hint) is not None:
                 hint = get_args(hint)[0]  # A collection
             else:
-                hint = self.__arrow.struct_fields(hint)[segment]  # pyright: ignore[reportOptionalSubscript]
+                hint = self._arrow.struct_fields(hint)[segment]  # pyright: ignore[reportOptionalSubscript]
 
         hint, metadata = _unwrap(hint)
         if any(isinstance(m, DiscriminatedMarker) for m in metadata):
@@ -247,17 +247,39 @@ class FSStore(PersistableStoreBase):
         )
         return config.get("extra") != "forbid"
 
-    def __file_type(self, path: str) -> pa.StructType:
+    def _file_type(self, path: str) -> pa.StructType:
         if (file_type := self.__file_types.get(path)) is None:
             file_type = self.__file_types[path] = pa.struct(
-                pq.read_schema(path, filesystem=self.__fs)
+                pq.read_schema(path, filesystem=self._fs)
             )
         return file_type
 
-    def __directory(self, typ: type[Persistable]) -> PurePosixPath:
+    def _directory(self, typ: type[Persistable]) -> PurePosixPath:
         # Store root / TypeRegistry root / registered name
         registry = TypeRegistry[Persistable]()
-        return self.__root / registry.root(typ) / registry.registered_name(typ)
+        return self._root / registry.root(typ) / registry.registered_name(typ)
+
+    def _source(self, typ: type[Persistable]) -> str | list[str]:
+        """What duckdb reads of typ: a glob of its files, or the files, of which there may be none"""
+        extension = "parquet" if self.record_format is RecordFormat.Parquet else "json"
+        return self._duckdb_path(f"{self._directory(typ)!s}/**/*.{extension}")
+
+    def _files(self, typ: type[Persistable]) -> list[str]:
+        """The Parquet files of typ"""
+        return self._fs.glob(f"{self._directory(typ)}/**/*.parquet")
+
+    def _queried(
+        self, column: "sa.ColumnElement", path: tuple[str, ...], hint: Any
+    ) -> "sa.ColumnElement":
+        """column, of the field at path, whose type hint is hint, as a query compares it"""
+        return column
+
+    def _table(self, typ: type[Persistable], records: list[dict[str, Any]]) -> pa.Table:
+        """The records of typ, as _serialise returns them, as Parquet holds them"""
+        schema = self._arrow.arrow_schema(self.record_type(typ))
+        return pa.Table.from_pylist(
+            self._arrow.arrow_value(records, pa.list_(pa.struct(schema))), schema=schema
+        )
 
     def __query(
         self,
@@ -269,7 +291,8 @@ class FSStore(PersistableStoreBase):
         """Records of typ, as _read returns them, meeting where, a condition on {object_id}, {effective_time} and
         {entry_time}"""
         parquet = self.record_format is RecordFormat.Parquet
-        files = f"{self.__directory(typ)!s}/**/*.{'parquet' if parquet else 'json'}"
+        if not (files := self._source(typ)):
+            return []
         if parquet:
             select, source = (
                 "*",
@@ -289,10 +312,10 @@ class FSStore(PersistableStoreBase):
         try:
             relation = conn.sql(
                 f"SELECT {select} FROM {source} WHERE {where.format(**columns)}",
-                params=[self.__duckdb_path(files), *params],
+                params=[files, *params],
             )
         except duckdb.IOException:
-            if self.__fs.glob(files):
+            if not isinstance(files, str) or self._fs.glob(files):
                 raise  # Not because nothing of this type has been persisted, e.g. a file could not be opened
             return []
 
@@ -300,7 +323,7 @@ class FSStore(PersistableStoreBase):
             return [row for (row,) in relation.fetchall()]
 
         # Cast to the schema written: duckdb returns e.g. durations as integers and timestamps in its own time zone
-        schema = self.__arrow.arrow_schema(self.record_type(typ))
+        schema = self._arrow.arrow_schema(self.record_type(typ))
         table = relation.to_arrow_table()
         # Columns in no file, i.e. added to ObjectRecord since they were written, as nulls: dropped by _drop_absent
         columns = {
@@ -328,7 +351,7 @@ class FSStore(PersistableStoreBase):
 
         record_type = pa.struct(schema)
         records = [
-            _drop_absent(r, record_type, self.__file_type(f))
+            _drop_absent(r, record_type, self._file_type(f))
             for r, f in zip(records, filenames, strict=True)
         ]
         if holds_tuples(record_type):
@@ -347,7 +370,7 @@ class FSStore(PersistableStoreBase):
             "QUALIFY row_number() OVER (PARTITION BY {object_id} ORDER BY {entry_time} DESC) = 1"
         )
         # A cursor per read, as reads may run concurrently (see ReadBatch), which a connection does not support
-        with self.__conn.cursor() as conn:
+        with self._conn.cursor() as conn:
             return {
                 typ: self.__query(
                     conn,
@@ -378,28 +401,29 @@ class FSStore(PersistableStoreBase):
         # Of the _data of each type's records: the fields persisted, in any file
         data_types: dict[type, pa.StructType] = {}
 
-        with self.__conn.cursor() as conn:
+        with self._conn.cursor() as conn:
 
             def run(query: "sa.Select") -> duckdb.DuckDBPyRelation:
                 sql, params = duckdb_sql(query)
                 return conn.sql(sql, params=params)
 
             def records(typ: type[Persistable]) -> "sa.FromClause | None":
-                files = f"{self.__directory(typ)!s}/**/*.parquet"
+                if not (source := self._source(typ)):
+                    return None
                 persisted = sa.func.read_parquet(
-                    self.__duckdb_path(files), sa.text("union_by_name = true")
+                    source, sa.text("union_by_name = true")
                 ).table_valued("_object_id", "_effective_time", "_entry_time", "_data")
                 try:
                     schema = run(sa.select(persisted.c._data).limit(0)).to_arrow_table()
                 except duckdb.IOException:
-                    if self.__fs.glob(files):
+                    if not isinstance(source, str) or self._fs.glob(source):
                         raise
                     return None
                 data_types[typ] = schema.schema.field(0).type
                 return persisted
 
             def field(
-                latest: "sa.FromClause", typ: type, path: tuple[str, ...], _: Any
+                latest: "sa.FromClause", typ: type, path: tuple[str, ...], hint: Any
             ) -> "sa.ColumnElement":
                 column, data_type = latest.c._data, data_types[typ]
                 for name in path:
@@ -407,14 +431,14 @@ class FSStore(PersistableStoreBase):
                         return sa.null()  # Added since any was written
                     column = sa.func.struct_extract(column, name)
                     data_type = data_type.field(name).type
-                return column
+                return self._queried(column, path, hint)
 
             query = build(
                 typ,
                 conditions,
                 records,
                 field,
-                self.__arrow,
+                self._arrow,
                 effective_time,
                 entry_time,
             )
@@ -456,25 +480,27 @@ class FSStore(PersistableStoreBase):
     def __check_schema(self, typ: type[Persistable]):
         """On this store's first write of typ: checks it can read the objects persisted, if its schema has changed since
         they were written, recording its new JSON schema"""
-        directory = self.__directory(typ)
+        directory = self._directory(typ)
         schema = self._json_schema(typ)
-        versions = sorted(self.__fs.glob(f"{directory}/*{_SCHEMA_SUFFIX}"))
-        if versions and loads(self.__fs.cat_file(versions[-1])) == schema:
+        versions = sorted(self._fs.glob(f"{directory}/*{_SCHEMA_SUFFIX}"))
+        if versions and loads(self._fs.cat_file(versions[-1])) == schema:
             return
 
-        if self.record_format is RecordFormat.Parquet:
-            files = self.__fs.glob(f"{directory}/**/*.parquet")
-            if problems := {p for f in files for p in self.__differences(typ, f)[0]}:
-                raise IncompatibleSchemaError(
-                    f"{typ.__qualname__}: {'; '.join(sorted(problems))}"
-                )
+        if self.record_format is RecordFormat.Parquet and (
+            problems := {
+                p for f in self._files(typ) for p in self.__differences(typ, f)[0]
+            }
+        ):
+            raise IncompatibleSchemaError(
+                f"{typ.__qualname__}: {'; '.join(sorted(problems))}"
+            )
 
         # The latest object written under each schema (or before the first recorded)
         starts = [_entry_time(PurePosixPath(v).name) for v in versions]
         latest = (
             "{entry_time} >= ? AND {entry_time} < ? ORDER BY {entry_time} DESC LIMIT 1"
         )
-        with self.__conn.cursor() as conn:
+        with self._conn.cursor() as conn:
             for start, end in pairwise([dt.datetime.min, *starts, dt.datetime.max]):
                 for result in self.__query(conn, typ, latest, [start, end]):
                     try:
@@ -484,9 +510,9 @@ class FSStore(PersistableStoreBase):
                             f"{typ.__qualname__} cannot read its latest object written before {end}: {e}"
                         ) from None
 
-        self.__fs.makedirs(directory, exist_ok=True)
+        self._fs.makedirs(directory, exist_ok=True)
         filename = _filename(dt.datetime.now(dt.UTC))
-        self.__fs.write_bytes(f"{directory / filename}{_SCHEMA_SUFFIX}", dumps(schema))
+        self._fs.write_bytes(f"{directory / filename}{_SCHEMA_SUFFIX}", dumps(schema))
 
     def _write(
         self,
@@ -497,19 +523,15 @@ class FSStore(PersistableStoreBase):
         # Files are only added, so writes cannot be checked for concurrent changes: expected is ignored. A file per
         # batch, in order, so that a reader, or a write failing part way, leaves no reference to an object not written
         for typ, records in batches:
-            directory = self.__directory(typ)
-            self.__fs.makedirs(directory, exist_ok=True)
+            directory = self._directory(typ)
+            self._fs.makedirs(directory, exist_ok=True)
             path = directory / _filename(entry_time)
 
             if self.record_format is RecordFormat.Parquet:
-                schema = self.__arrow.arrow_schema(self.record_type(typ))
-                table = pa.Table.from_pylist(
-                    self.__arrow.arrow_value(records, pa.list_(pa.struct(schema))),
-                    schema=schema,
-                )
+                table = self._table(typ, records)
                 with pq.ParquetWriter(
-                    f"{path}.parquet", schema, filesystem=self.__fs
+                    f"{path}.parquet", table.schema, filesystem=self._fs
                 ) as writer:
                     writer.write_table(table)
             else:
-                self.__fs.write_bytes(f"{path}.json", dumps(records))
+                self._fs.write_bytes(f"{path}.json", dumps(records))

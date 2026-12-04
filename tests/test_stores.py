@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import pytest
+from conftest import PARQUET
 from models import (
     Cat,
     Counterparty,
@@ -758,7 +759,7 @@ def test_different_objects_with_the_same_id_raise(store, spy):
 
 def test_plain_union(store, store_kind):
     plain = PlainUnion(name="p", value="text")
-    if store_kind == "Parquet":
+    if store_kind in PARQUET:
         # Persisted with its arrow type
         with pytest.raises(UnsupportedTypeError, match=r"\. Use DiscriminatedUnion"):
             plain.write(store)
@@ -802,7 +803,7 @@ FIELD_TYPES = {
         Annotated[Decimal, Field(max_digits=5)],
         Decimal(12345),
         # Of no fixed scale. For SQL, as JSON
-        {"Parquet": UnsupportedTypeError},
+        dict.fromkeys(PARQUET, UnsupportedTypeError),
     ),
     "date": (dt.date, dt.date(2026, 1, 2), {}),
     "time": (dt.time, dt.time(3, 4, 5), {}),
@@ -810,13 +811,13 @@ FIELD_TYPES = {
         dt.time,
         dt.time(3, 4, 5, tzinfo=dt.timezone(dt.timedelta(hours=2))),
         # Its time zone would be lost: Arrow's times have none
-        dict.fromkeys(("Parquet", *SQL), ValueError),
+        dict.fromkeys((*PARQUET, *SQL), ValueError),
     ),
     "naive_datetime": (
         dt.datetime,
         naive,
         # A plain datetime is stored as UTC: use NaiveDatetime
-        dict.fromkeys(("Parquet", *SQL), ValueError),
+        dict.fromkeys((*PARQUET, *SQL), ValueError),
     ),
     "naive_datetime_annotated": (NaiveDatetime, naive, {}),
     "aware_datetime": (dt.datetime, naive.replace(tzinfo=dt.UTC), {}),
@@ -856,7 +857,10 @@ FIELD_TYPES = {
     "tuple_keys": (
         dict[tuple[str, ...], int],
         {("a", "b"): 1},
-        {"Parquet": UnsupportedTypeError, **dict.fromkeys(("Json", *SQL), ValueError)},
+        {
+            **dict.fromkeys(PARQUET, UnsupportedTypeError),
+            **dict.fromkeys(("Json", *SQL), ValueError),
+        },
     ),
     # Persisted by name, but validated by alias, unless by name too
     "aliased": (Annotated[int, Field(alias="v")], 1, {}),
@@ -906,7 +910,7 @@ def test_field_type_round_trip(make_store, store_kind, holder, value, failures):
 
 def test_nan(store, store_kind):
     option = Option(ticker="X", strike=float("nan"))
-    if store_kind != "Parquet":
+    if store_kind not in PARQUET:
         # JSON has no NaN: pydantic would write null
         with pytest.raises(ValueError, match="holds NaN or an infinity"):
             option.write(store)
@@ -1046,7 +1050,7 @@ def test_changed_field_type_raises(store, store_kind, redefine, name):
     Evolving(name="old", added=1).write(store)
     redefine(Evolving, EvolvingRetyped)
     match = {
-        "Parquet": "_data.added is string, but int64",
+        **dict.fromkeys(PARQUET, "_data.added is string, but int64"),
         **dict.fromkeys(SQL, "added is TEXT, but BIGINT when persisted"),
     }.get(store_kind, "cannot read")
     with pytest.raises(IncompatibleSchemaError, match=match):
@@ -1057,7 +1061,7 @@ def test_changed_field_type_raises_reading(store, store_kind, redefine):
     # Read before any write, which would check the schema
     Evolving(name="old", added=1).write(store)
     redefine(Evolving, EvolvingRetyped)
-    parquet = store_kind == "Parquet"
+    parquet = store_kind in PARQUET
     with pytest.raises(
         IncompatibleSchemaError if parquet else ValidationError,
         match="_data.added is string, but int64" if parquet else "added",
@@ -1109,7 +1113,7 @@ def test_removed_field_raises_if_extra_forbidden(store, store_kind, redefine):
     redefine(HoldsStrict, HoldsStrictRemoved)
     match = (
         "_data.inner.y has been removed; _data.inners.item.y has been removed"
-        if store_kind == "Parquet"
+        if store_kind in PARQUET
         else "cannot read"
     )
     with pytest.raises(IncompatibleSchemaError, match=match):
@@ -1122,7 +1126,7 @@ def parquet_warns(store_kind: str, match: str):
     # Ignored fields are warned of reading Parquet only
     return (
         pytest.warns(UserWarning, match=match)
-        if store_kind == "Parquet"
+        if store_kind in PARQUET
         else contextlib.nullcontext()
     )
 
@@ -1185,8 +1189,6 @@ def test_field_removed_in_union_member_is_ignored(store, store_kind, redefine):
 def test_removed_union_member_raises(store, store_kind, redefine):
     HoldsPet(name="old", pet=1).write(store)
     redefine(HoldsPet, HoldsPetFewer)
-    match = (
-        "_data.pet.int has been removed" if store_kind == "Parquet" else "cannot read"
-    )
+    match = "_data.pet.int has been removed" if store_kind in PARQUET else "cannot read"
     with pytest.raises(IncompatibleSchemaError, match=match):
         HoldsPetFewer(name="new", pet="a").write(store)

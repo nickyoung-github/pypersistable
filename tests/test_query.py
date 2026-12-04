@@ -10,6 +10,7 @@ from typing import Annotated, Any, cast
 
 import pytest
 import sqlalchemy as sa
+from conftest import PARQUET
 from models import registry
 from pydantic import BaseModel, Field
 
@@ -476,7 +477,7 @@ def test_json_is_not_supported(store, store_kind):
 
 def test_embedded_types_sql_cannot_compare(db, store_kind):
     query = select(QParty).where(party.address.opened == dt.date(2020, 1, 1))
-    if store_kind == "Parquet":
+    if store_kind in PARQUET:
         assert names(db.exec(query)) == {"Belgo"}
     else:
         with pytest.raises(UnsupportedTypeError, match="address.opened"):
