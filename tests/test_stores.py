@@ -1014,6 +1014,21 @@ class HoldsPetFewer(Identifiable):
     pet: DiscriminatedUnion[Pet, str]
 
 
+@dataclass
+class Versioned(Identifiable):
+    name: IdField[str]
+    value: int = 0
+    part: Part | None = None
+
+
+@dataclass
+class VersionedLater(Identifiable):
+    name: IdField[str]
+    value: int = 0
+    part: PartAdded | None = None
+    rating: str = "none"
+
+
 for _typ in (
     HoldsStrict,
     HoldsStrictRemoved,
@@ -1022,6 +1037,8 @@ for _typ in (
     HoldsPet,
     HoldsPetRemoved,
     HoldsPetFewer,
+    Versioned,
+    VersionedLater,
 ):
     registry.register(_typ.__name__, _typ)
 
@@ -1097,15 +1114,22 @@ def test_redefined_type_is_checked(store):
         after(name="a", value="1").write(store)
 
 
-def test_removed_field_is_ignored(store, store_kind, redefine):
+def test_removed_field_raises(store, store_kind, redefine):
     Evolving(name="old", added=1).write(store)
-    # EvolvingBefore, a plain dataclass, ignores extra fields: added may be removed
     redefine(Evolving, EvolvingBefore)
-    # Warns (Parquet only) once per file, here when the schema check reads the old object
-    with parquet_warns(store_kind, "ignoring _data.added, removed from EvolvingBefore"):
+    # Whether or not its type forbids extra fields: EvolvingBefore, a plain dataclass, does not
+    with pytest.raises(IncompatibleSchemaError, match="added has been removed"):
         EvolvingBefore(name="new").write(store)
 
-    assert EvolvingBefore.read(store, name="old") == EvolvingBefore(name="old")
+    # Read, though, as by an earlier version of the type: without it
+    with parquet_warns(store_kind, "Ignoring _data.added, which EvolvingBefore lacks"):
+        assert EvolvingBefore.read(store, name="old") == EvolvingBefore(name="old")
+
+
+def test_removed_field_is_written_if_none_persisted(store, redefine):
+    redefine(Evolving, EvolvingBefore)
+    EvolvingBefore(name="new").write(store)
+    assert EvolvingBefore.read(store, name="new") == EvolvingBefore(name="new")
 
 
 def test_removed_field_raises_if_extra_forbidden(store, store_kind, redefine):
@@ -1151,7 +1175,7 @@ def test_field_added_in_collections_defaults(store, redefine):
     )
 
 
-def test_field_removed_in_collections_is_ignored(store, store_kind, redefine):
+def test_field_removed_in_collections_raises(store, redefine):
     HoldsPartsAdded(
         name="old",
         by_key={"a": PartAdded(1, 1)},
@@ -1160,30 +1184,93 @@ def test_field_removed_in_collections_is_ignored(store, store_kind, redefine):
         pair=(PartAdded(4, 4), 5),
     ).write(store)
     redefine(HoldsPartsAdded, HoldsParts)
-    with parquet_warns(
-        store_kind,
-        "ignoring _data.by_key.value.y, _data.parts.item.y, _data.maybe.y, _data.pair.0.y",
-    ):
+    with pytest.raises(IncompatibleSchemaError, match=r"y has been removed.*" * 4):
         HoldsParts(name="new", by_key={}, parts=[]).write(store)
 
-    assert HoldsParts.read(store, name="old") == HoldsParts(
-        name="old",
-        by_key={"a": Part(1)},
-        parts=[Part(2)],
-        maybe=Part(3),
-        pair=(Part(4), 5),
-    )
 
-
-def test_field_removed_in_union_member_is_ignored(store, store_kind, redefine):
+def test_field_removed_in_union_member_raises(store, redefine):
     HoldsPet(name="old", pet=Pet(1, 2)).write(store)
     redefine(HoldsPet, HoldsPetRemoved)
-    with parquet_warns(store_kind, "ignoring _data.pet.*Pet.y"):
+    with pytest.raises(IncompatibleSchemaError, match="y has been removed"):
         HoldsPetRemoved(name="new", pet=1).write(store)
 
-    assert HoldsPetRemoved.read(store, name="old") == HoldsPetRemoved(
-        name="old", pet=PetRemoved(1)
+
+def later_version(make_store, redefine):
+    """A store in which a and embedded have been written by a later version of Versioned, and b only by itself"""
+    earlier = make_store()
+    for name in "ab":
+        Versioned(name=name).write(earlier)
+
+    redefine(Versioned, VersionedLater)
+    later = make_store()
+    VersionedLater(name="a", value=1, rating="AA").write(later)
+    VersionedLater(name="embedded", part=PartAdded(1, 2)).write(later)
+    return later
+
+
+def test_earlier_version_writes_what_no_later_one_has(make_store, redefine):
+    later = later_version(make_store, redefine)
+    earlier = make_store()  # Started since
+
+    b = Versioned.read(earlier, name="b")
+    b.value = 5
+    b.write(earlier)
+    Versioned(name="c", value=6).write(earlier)
+    # Read by the later version as written before its fields were added
+    assert VersionedLater.read(later, name="b") == VersionedLater(name="b", value=5)
+    assert VersionedLater.read(later, name="c") == VersionedLater(name="c", value=6)
+
+    b.del_(earlier)
+    with pytest.raises(UnknownObjectError):
+        VersionedLater.read(later, name="b")
+
+
+@pytest.mark.filterwarnings("ignore:Ignoring .* which Versioned lacks")
+def test_earlier_version_does_not_write_over_a_later(make_store, redefine):
+    later = later_version(make_store, redefine)
+    earlier = make_store()
+
+    a = Versioned.read(earlier, name="a")
+    assert a == Versioned(name="a", value=1)
+    a.write(earlier)  # Unchanged, so not written
+
+    # It would lose what it lacks: a field of its own, or of an object it holds
+    a.value = 9
+    with pytest.raises(
+        IncompatibleSchemaError, match="Versioned/.* holds .*rating, which Versioned"
+    ):
+        a.write(earlier)
+    with pytest.raises(IncompatibleSchemaError, match="holds .*rating"):
+        a.del_(earlier)
+    embedded = Versioned.read(earlier, name="embedded")
+    embedded.value = 9
+    with pytest.raises(IncompatibleSchemaError, match=r"holds .*part\.y"):
+        embedded.write(earlier, force_overwrite=True)
+
+    assert VersionedLater.read(later, name="a") == VersionedLater(
+        name="a", value=1, rating="AA"
     )
+    assert VersionedLater.read(later, name="embedded").part == PartAdded(1, 2)
+
+
+@pytest.mark.filterwarnings("ignore:Ignoring .* which Versioned lacks")
+def test_earlier_version_is_checked_on_each_write(make_store, store_kind, redefine):
+    earlier = make_store()
+    Versioned(name="a").write(earlier)
+    redefine(Versioned, VersionedLater)
+    VersionedLater(name="a", rating="AA").write(make_store())
+
+    # By a store which first wrote the type before its later version did
+    a = Versioned.read(earlier, name="a")
+    a.value = 9
+    if store_kind in PARQUET:
+        # Known by the file, or table, each object is of
+        with pytest.raises(IncompatibleSchemaError, match="holds .*rating"):
+            a.write(earlier)
+    else:
+        # Only on a store's first write of the type is it found to be an earlier version
+        a.write(earlier)
+        assert VersionedLater.read(make_store(), name="a").rating == "none"
 
 
 def test_removed_union_member_raises(store, store_kind, redefine):

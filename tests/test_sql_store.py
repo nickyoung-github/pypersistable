@@ -6,14 +6,15 @@ from ipaddress import IPv4Address
 import pyarrow as pa
 import pytest
 from conftest import STORE_KINDS
-from models import Node, registry
-from sqlalchemy import create_engine
+from models import Evolving, EvolvingBefore, Node, registry
+from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import sqlite
 
 from pypersistable import (
     ArrowConverter,
     Identifiable,
     IdField,
+    IncompatibleSchemaError,
     UnknownObjectError,
     UnsupportedTypeError,
     WriteConflictError,
@@ -118,6 +119,18 @@ def test_concurrent_write_force_overwrite(make_store, monkeypatch):
     with pytest.warns(UserWarning, match="Overwriting"):
         mine.write(store, force_overwrite=True)
     assert Node.read(store, name="a") == mine
+
+
+def test_database_without_recorded_schemas(make_store, store, redefine):
+    # As written before schemas were recorded: its types are checked as new, and recorded
+    Evolving(name="old", added=1).write(store)
+    with store._SQLStore__engine.begin() as conn:
+        conn.execute(text(f"DROP TABLE {store._SQLStore__schemas.fullname}"))
+
+    Evolving(name="new").write(make_store())
+    redefine(Evolving, EvolvingBefore)
+    with pytest.raises(IncompatibleSchemaError, match="added has been removed"):
+        EvolvingBefore(name="newer").write(make_store())
 
 
 def test_none_is_not_absent(store):

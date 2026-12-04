@@ -16,6 +16,11 @@ class WriteConflictError(Exception):
     """Writing an object would overwrite a version of it which the writer has not seen"""
 
 
+class IncompatibleSchemaError(TypeError):
+    """A type's schema is incompatible with that of its persisted objects: a field's type has changed, or it lacks a
+    field which they hold, as removed or renamed, or as added since by a later version of the type"""
+
+
 class UnknownObjectError(KeyError):
     def __init__(self, typ: type, kwargs: dict[str, Any], object_id: PersistableId):
         self.typ = typ

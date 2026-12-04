@@ -2,15 +2,15 @@ from pydantic_addons import DiscriminatedUnion
 
 from .arrow import ArrowConverter, UnsupportedTypeError
 from .dataclass_validation import ValidatingDataclassMeta
-from .fs_store import (
-    FSStore,
-    IncompatibleSchemaError,
-    RecordFormat,
-    persistable_arrow_converter,
-)
+from .fs_store import FSStore, RecordFormat, persistable_arrow_converter
 from .persistable import Identifiable, IdField, Unique
 from .persistable_id import PersistableId
-from .persistable_store import PersistableStore, UnknownObjectError, WriteConflictError
+from .persistable_store import (
+    IncompatibleSchemaError,
+    PersistableStore,
+    UnknownObjectError,
+    WriteConflictError,
+)
 from .persistable_store_base import ObjectRecord, PersistableStoreBase
 from .reference import Reference
 from .type_registry import RegistrationError, TypeRegistry, UnregisteredTypeError
