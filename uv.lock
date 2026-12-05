@@ -193,8 +193,8 @@ wheels = [
 
 [[package]]
 name = "dataclass-native"
-version = "1.4.1.dev8+gde707b12b"
-source = { git = "https://github.com/nickyoung-github/dataclass-native?rev=de707b12ba6694b1a3e01ac70bf7f4668f69c0ef#de707b12ba6694b1a3e01ac70bf7f4668f69c0ef" }
+version = "1.4.1.dev10+ga40002a6a"
+source = { git = "https://github.com/nickyoung-github/dataclass-native?rev=a40002a6a8f1c204bea67081ac85e6075f8d5ffc#a40002a6a8f1c204bea67081ac85e6075f8d5ffc" }
 dependencies = [
     { name = "jinja2" },
     { name = "pydantic-addons" },
@@ -263,6 +263,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/a1/cf/05bcdacabdc0aec7dc8e19d76281bd82325df62dae3b6430e9ba57397689/filelock-4.2.10.tar.gz", hash = "sha256:fcc3c0cb8bfe7f4b3bb0e231c04b15dbad068cb3c2515f343d8fde4dce93bd5d", size = 670595, upload-time = "2026-11-09T18:58:00.54Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl", hash = "sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857", size = 218040, upload-time = "2026-11-09T18:57:59.088Z" },
+]
+
+[[package]]
+name = "frozendict"
+version = "2.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ed/45/7335e29396dde7c9ec00c4758c46bb7d4a9f07ca0a351ae58b814ca6b6a4/frozendict-2.5.1.tar.gz", hash = "sha256:b79b0c133220c5976ff05b8bfe3c1215119caa6255f477a309151fd5e2c2c0c3", size = 337443, upload-time = "2026-10-30T20:37:01.879Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/60/98/0902e074fb777b4064594a3a18773a50d661dbb8d73b7487fdf63ba088cc/frozendict-2.5.1-py3-none-any.whl", hash = "sha256:b6e602e286b912beca1e12615f50eda6c74646b440c8cfde34221adee6c98c5e", size = 18055, upload-time = "2026-10-30T20:37:00.614Z" },
 ]
 
 [[package]]
@@ -621,11 +630,14 @@ wheels = [
 
 [[package]]
 name = "pydantic-addons"
-version = "1.1.0"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/08/f3/2f1a794780c27275598599d7734ec54d17823453cec62dfc826cc173499b/pydantic_addons-1.1.0.tar.gz", hash = "sha256:00367d35b3d3f86c8ca51a18b4002072bbf355c5335b8a4449c6275f9fda7d0c", size = 45944, upload-time = "2026-11-30T20:06:16.73Z" }
+dependencies = [
+    { name = "frozendict", marker = "python_full_version < '3.15'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/42/6d/18507dae7ea237efd55225716fefcc93282fc6c8c0113d19256860656446/pydantic_addons-1.2.0.tar.gz", hash = "sha256:bb7ebee819d8fe0252664f18a2f0ec3b0d4a4e4c638d87c3ab90ba06e89a08e4", size = 50353, upload-time = "2026-12-05T14:15:14.051Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/c8/6f20db3001fff2aec51d8925cdb4883e4ab5e0825ded73c2216d807902ba/pydantic_addons-1.1.0-py3-none-any.whl", hash = "sha256:b76d0b5e34efd172329f201abfbd58c37a0929a0271e8b6c478d2de13995c0df", size = 9800, upload-time = "2026-11-30T20:06:15.795Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/f2/1e9b5e84333c2f83ddc6190cb1eb62f13b1aca658bc00759cd4b6a5d5fa7/pydantic_addons-1.2.0-py3-none-any.whl", hash = "sha256:7fecb5f8e04032f1bd102d4baa864ff9aee1568598fa8f774d76c7e10b169dbd", size = 12920, upload-time = "2026-12-05T14:15:12.802Z" },
 ]
 
 [[package]]
@@ -771,8 +783,8 @@ dev = [
 requires-dist = [
     { name = "alembic", marker = "extra == 'sql'", specifier = ">=1.13" },
     { name = "alembic", marker = "extra == 'test'", specifier = ">=1.13" },
-    { name = "dataclass-native", marker = "extra == 'native'", git = "https://github.com/nickyoung-github/dataclass-native?rev=de707b12ba6694b1a3e01ac70bf7f4668f69c0ef" },
-    { name = "dataclass-native", marker = "extra == 'test'", git = "https://github.com/nickyoung-github/dataclass-native?rev=de707b12ba6694b1a3e01ac70bf7f4668f69c0ef" },
+    { name = "dataclass-native", marker = "extra == 'native'", git = "https://github.com/nickyoung-github/dataclass-native?rev=a40002a6a8f1c204bea67081ac85e6075f8d5ffc" },
+    { name = "dataclass-native", marker = "extra == 'test'", git = "https://github.com/nickyoung-github/dataclass-native?rev=a40002a6a8f1c204bea67081ac85e6075f8d5ffc" },
     { name = "deltalake", marker = "extra == 'delta'", specifier = ">=1.7" },
     { name = "deltalake", marker = "extra == 'test'", specifier = ">=1.7" },
     { name = "duckdb" },
@@ -781,7 +793,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'test'", specifier = ">=3" },
     { name = "pyarrow" },
     { name = "pydantic", specifier = ">2.0" },
-    { name = "pydantic-addons", specifier = ">=1.1.0" },
+    { name = "pydantic-addons", specifier = ">=1.2.0" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "pytest-cov", marker = "extra == 'test'" },
     { name = "sqlalchemy", marker = "extra == 'sql'", specifier = ">=2" },

@@ -16,7 +16,7 @@ from uuid import UUID
 
 import pyarrow as pa
 import pyarrow.compute as _pc
-from pydantic_addons import DiscriminatedMarker, tag
+from pydantic_addons import DiscriminatedMarker, frozendict, tag
 
 from .arrow import ArrowConverter
 from .persistable import Persistable
@@ -221,7 +221,7 @@ def _referenced(hint: Any) -> type[Persistable] | None:
     args = get_args(inner)
     if get_origin(inner) is tuple and len(args) == 2 and args[1] is ...:
         return _referenced(args[0])
-    if get_origin(inner) is Mapping and _holds(args[0]) is False:
+    if get_origin(inner) in (Mapping, frozendict) and _holds(args[0]) is False:
         return _referenced(args[1])
     if _holds(inner):
         raise _NotHeld

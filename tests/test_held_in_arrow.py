@@ -17,7 +17,7 @@ import pytest
 from dataclass_native import native
 from models import registry
 from pydantic import Field
-from pydantic_addons import tagged
+from pydantic_addons import frozendict, tagged
 
 import pypersistable.held_in_arrow as module
 from pypersistable import (
@@ -525,6 +525,44 @@ def test_held_within_tuples_and_mappings(store_kind, tmp_path, calls):
         name="old", lines=(old,), by_level={Level.LOW: old}
     )
     assert calls["data"] == 2 and calls["objects"] == 2
+
+
+@dataclass(frozen=True, kw_only=True)
+class Caps(Identifiable):
+    name: IdField[str]
+    by_desk: frozendict[str, float] = frozendict()
+    by_role: frozendict[str, Reference[Party]] = frozendict()
+
+
+@native
+@dataclass(frozen=True, kw_only=True)
+class HeldCaps(Identifiable):
+    name: IdField[str]
+    by_desk: frozendict[str, float] = frozendict()
+    by_role: frozendict[str, Reference[HeldParty]] = frozendict()
+
+
+def test_frozendict_is_held_as_a_mapping_is(store_kind, tmp_path, use, calls):
+    tables = []
+    for of, typ in ((PLAIN, Caps), (HELD, HeldCaps)):
+        use(of)
+        registry.register("HeldCaps", typ, replace=True)
+        top = of["party"](name="Top", address=of["address"](city="Ghent"))
+        caps = typ(
+            name="c",
+            by_desk=frozendict({"b": 1.0, "a": 2.0}),
+            by_role=frozendict({"lead": top}),
+        )
+        path = tmp_path / typ.__name__
+        new_store(store_kind, path).write([caps, typ(name="none")])
+        store = new_store(store_kind, path)
+        read = typ.read(store, name="c")
+        assert read == caps and typ.read(store, name="none") == typ(name="none")
+        assert type(read.by_desk) is type(read.by_role) is frozendict
+        tables.append(stored(path, "HeldCaps"))
+        # By the class itself, if it holds its own
+        assert (calls["data"] > 0 and calls["objects"] > 0) is (of is HELD)
+    assert tables[0].equals(tables[1])
 
 
 def test_however_many_reference_one_another(store_kind, tmp_path, calls):
