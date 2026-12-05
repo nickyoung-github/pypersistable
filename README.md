@@ -150,10 +150,12 @@ A nightly job to compact the timestamped files into a single file will improve r
 
 `FSStore` uses [fsspec](https://pypi.org/project/fsspec/), which supports a wide range of file systems.
 
-On S3 (install [s3fs](https://pypi.org/project/s3fs/)), files are written through fsspec and read by duckdb itself,
-which is several times faster than reading them through fsspec: with the credentials and region which are in the
-environment, e.g. those of `AWS_PROFILE`, as s3fs has. duckdb installs its extensions for S3 when first used: if
-it cannot, or the store is of another endpoint, files are read through fsspec, as they are of any other file system.
+On S3 (install `pypersistable[s3]`, for [s3fs](https://pypi.org/project/s3fs/)), files are written through fsspec and
+read by duckdb itself, which is several times faster than reading them through fsspec: with the credentials and
+region which are in the environment, e.g. those of `AWS_PROFILE`, as s3fs has. duckdb installs its extensions for S3
+when first used: if it cannot, or the store is of another endpoint, files are read through fsspec, as they are of
+any other file system. Where it cannot download them then, they may be installed before, e.g. as an image is
+built: `duckdb.install_extension("httpfs")` and `duckdb.install_extension("aws")`.
 
 ### Writing
 
