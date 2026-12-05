@@ -1,4 +1,7 @@
 import os
+
+# Before dataclass-native is imported: its classes are then plain dataclasses, which need no extension built
+os.environ.setdefault("DATACLASS_NATIVE_MODE", "pure")
 from collections.abc import Callable, Iterator
 from uuid import uuid4
 

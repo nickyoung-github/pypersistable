@@ -80,6 +80,11 @@ the type. `Reference` may also be optional or nested in containers, e.g. `tuple[
 A type may reference itself, e.g. `next: "Reference[Node] | None"`, but objects may not form a reference cycle:
 writing one raises a `ValueError`, as it could not be read back.
 
+A `Reference` is a `Shared`, of [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons): which says
+that an object is not a copy of what holds it. A field which is `Shared` but not a `Reference` is not supported, as
+each object holding it would persist a copy of it: persisting one raises an `UnsupportedTypeError`. Use a `Reference`,
+of a class which is `Unique` if its objects have no ids of their own.
+
 Reading always resolves persisted references, loading them in one read per level of nesting. Each object's record
 holds the ids of the objects it references, so they are loaded before it is validated: its `__post_init__` (or
 `model_post_init`) sees the referenced objects, as when it was first made.
@@ -420,6 +425,21 @@ store = FSStore("file:///users/hades/ObjectStore", arrow_converter=converter)
 ```
 
 Note this covers the Parquet schema only: pydantic must also be able to validate and serialise the type.
+
+#### Classes which hold their own objects in Arrow
+A class may hold its own objects as Arrow tables, and make them of those: by having the methods of
+[pydantic-addons](https://github.com/nickyoung-github/pydantic-addons)' `HeldInArrow`, as the `@native` classes of
+[dataclass-native](https://github.com/nickyoung-github/dataclass-native) do (`pypersistable[native]` installs it).
+`FSStore`, of Parquet, and `DeltaStore` then ask the class for the data of its records, and for its objects, in
+place of pydantic: converting between how it holds each column and how that is stored, which is as above.
+
+- Nothing is to be set: a class which has the methods is stored by them, and any other by pydantic. What is stored
+  is the same, so either reads what the other wrote, and queries are as of any class
+- Its objects are not validated by pydantic when read
+- A class is stored by pydantic, as any other, if it holds a `Reference` to any of several classes, or one within
+  an embedded class or other than alone, optional, or in a `tuple[T, ...]` or the values of a `Mapping`: or if
+  a column is held in a way which is not understood
+- The JSON format and `SQLStore` store every class by pydantic
 
 ### SQL
 `SQLStore` (in `pypersistable.sql_store`: install `pypersistable[sql]`) stores objects in a SQL database, using
