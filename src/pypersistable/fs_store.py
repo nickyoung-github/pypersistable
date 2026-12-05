@@ -222,6 +222,9 @@ class FSStore(PersistableStoreBase):
         # fsspec's paths are /-separated for every file system, including local ones on Windows
         self._root = PurePosixPath(root)
         self.__conn = duckdb.connect()
+        # So that a time which a file holds without its time zone, as Spark writes one, is read as of UTC: not of
+        # wherever this is. Of every cursor, which each have their own settings
+        self.__conn.sql("SET GLOBAL TimeZone = 'UTC'")
         if not self.__reads_s3():
             self.__conn.register_filesystem(self._fs)
         # Schemas of Parquet files by path, which are never rewritten
