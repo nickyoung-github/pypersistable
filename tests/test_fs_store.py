@@ -1,8 +1,10 @@
 """Tests of FSStore's own behaviour: see test_stores for those of every store"""
 
+import datetime as dt
 import sys
 from dataclasses import dataclass
 from ipaddress import IPv4Address
+from pathlib import Path
 from uuid import uuid4
 
 import duckdb
@@ -32,6 +34,7 @@ from pypersistable import (
     UnsupportedTypeError,
     persistable_arrow_converter,
 )
+from pypersistable import fs_store as module
 from pypersistable.arrow import dataclass_fields
 
 
@@ -228,3 +231,91 @@ def test_parquet_custom_type(tmp_path):
     host = Host(name="h", address=IPv4Address("10.0.0.1"))
     host.write(store)
     assert Host.read(store, name="h") == host
+
+
+def data_files(directory: Path) -> list[Path]:
+    """The files of a type's records: not those of its schemas"""
+    return sorted(p for p in directory.iterdir() if p.suffix != ".jsonschema")
+
+
+def test_compact_merges_the_files_of_a_type(store, tmp_path):
+    node = Node(name="a")
+    node.write(store)
+    first = dt.datetime.now(dt.UTC)
+    node.next = Node(name="b")
+    node.write(store)
+    Node(name="c").write(store)
+    Counterparty(name="Acme").write(store)
+    alone = data_files(tmp_path / "Counterparty")
+    assert len(data_files(tmp_path / "Node")) > 2 and len(alone) == 1
+
+    other = FSStore(f"file://{tmp_path}", record_format=store.record_format)
+    assert Node.read(other, name="a") == node
+    store.compact()
+    (merged,) = data_files(tmp_path / "Node")
+    # The only file of a type is left as it is
+    assert (
+        merged.suffix == alone[0].suffix
+        and data_files(tmp_path / "Counterparty") == alone
+    )
+
+    # Every version is kept: also to a store which had read the files merged
+    fresh = FSStore(f"file://{tmp_path}", record_format=store.record_format)
+    for reader in (store, other, fresh):
+        assert Node.read(reader, name="a") == node
+        assert Node.read(reader, name="a", entry_time=first) == Node(name="a")
+        assert Node.read(reader, name="c") == Node(name="c")
+
+    # And written to as before, and merged again
+    Node(name="d").write(other)
+    other.compact()
+    assert len(data_files(tmp_path / "Node")) == 1
+    assert Node.read(store, name="d") == Node(name="d")
+    assert Node.read(store, name="a") == node
+
+
+def test_compact_merges_only_parquet_files_of_one_schema(store, redefine, tmp_path):
+    for name in ("old", "older"):
+        EvolvingBefore(name=name).write(store)
+    redefine(EvolvingBefore, Evolving)
+    for name in ("new", "newer"):
+        Evolving(name=name, added=1).write(store)
+
+    store.compact()
+    # What a Parquet file lacks is told by its schema, and what a record of JSON lacks by the record
+    parquet = store.record_format is RecordFormat.Parquet
+    assert len(data_files(tmp_path / "EvolvingBefore")) == (2 if parquet else 1)
+    fresh = FSStore(f"file://{tmp_path}", record_format=store.record_format)
+    for reader in (store, fresh):
+        assert Evolving.read(reader, name="old") == Evolving(name="old", added=7)
+        assert Evolving.read(reader, name="new") == Evolving(name="new", added=1)
+
+
+def test_compact_leaves_files_which_are_big_enough(store, tmp_path, monkeypatch):
+    for name in "ab":
+        Counterparty(name=name).write(store)
+    files = data_files(tmp_path / "Counterparty")
+    monkeypatch.setattr(module, "_COMPACTED", min(f.stat().st_size for f in files))
+    store.compact()
+    assert data_files(tmp_path / "Counterparty") == files
+
+
+def test_read_is_made_again_if_a_file_has_gone(tmp_path, monkeypatch):
+    # As when files are merged, and deleted, between a read listing them and reading them
+    store = FSStore(f"file://{tmp_path}")
+    Counterparty(name="Acme").write(store)
+    source, sources = store._source, []
+
+    def listed(typ):
+        sources.append(source(typ))
+        gone = [str(tmp_path / "Counterparty" / "gone.parquet")]
+        return gone if len(sources) == 1 else sources[-1]
+
+    monkeypatch.setattr(store, "_source", listed)
+    assert Counterparty.read(store, name="Acme") == Counterparty(name="Acme")
+    assert len(sources) == 2
+
+    # Once: one which cannot be read still raises
+    monkeypatch.setattr(store, "_source", lambda typ: [str(tmp_path / "gone.parquet")])
+    with pytest.raises(duckdb.IOException):
+        Counterparty.read(store, name="Acme")

@@ -1,7 +1,8 @@
 import datetime as dt
 import warnings
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum, auto
+from functools import wraps
 from itertools import pairwise
 from pathlib import PurePosixPath
 from types import NoneType, UnionType
@@ -88,6 +89,23 @@ def persistable_arrow_converter() -> ArrowConverter:
 
 _ARROW_CONVERTER = persistable_arrow_converter()
 _SCHEMA_SUFFIX = ".jsonschema"
+# Files of at least this many bytes are left as they are by compact: which would otherwise write all of a type's
+# again, each time
+_COMPACTED = 1 << 28
+
+
+def _again[**P, T](read: Callable[P, T]) -> Callable[P, T]:
+    """A read which is made again if a file could not be read: as of one deleted since it was listed, which compact
+    does of those it has merged. Their records are then in another, which is listed anew"""
+
+    @wraps(read)
+    def reading(*args: P.args, **kwargs: P.kwargs) -> T:
+        try:
+            return read(*args, **kwargs)
+        except (duckdb.IOException, FileNotFoundError):
+            return read(*args, **kwargs)
+
+    return reading
 
 
 def _filename(entry_time: dt.datetime) -> str:
@@ -351,6 +369,7 @@ class FSStore(PersistableStoreBase):
         columns = [data if f.name == "_data" else column(f) for f in schema]
         return pa.table(columns, schema=schema)
 
+    @_again
     def __query(
         self,
         conn: duckdb.DuckDBPyConnection,
@@ -475,6 +494,7 @@ class FSStore(PersistableStoreBase):
                 for typ, ids in by_type.items()
             }
 
+    @_again
     def _query(
         self,
         typ: type[Persistable],
@@ -685,6 +705,48 @@ class FSStore(PersistableStoreBase):
             return getattr(result, "unknown", ())
         # Only an earlier version of a type can lack what is persisted
         return self.__lost(result, record) if typ in self.__earlier else ()
+
+    def compact(self):
+        """Merges the files of each type into one, which is faster to read: of Parquet, those of each schema, so that what
+        a file lacks is still told from what it holds as null. Files of 256 MB or more are left as they are. Those
+        merged are then deleted: a read which had listed one is made again, of the file they were merged into. For when
+        nothing is being written, as a file is not read until it is whole"""
+        parquet = self.record_format is RecordFormat.Parquet
+        extension = "parquet" if parquet else "json"
+        found = self._fs.glob(f"{self._root}/**/*.{extension}", detail=True)
+        small: dict[PurePosixPath, list[str]] = {}
+        for path, info in found.items():
+            if info["size"] < _COMPACTED:
+                small.setdefault(PurePosixPath(path).parent, []).append(path)
+
+        for directory, files in small.items():
+            # Fetched together, which is far quicker where they are far away
+            contents = self._fs.cat(files)
+            alike: dict[pa.StructType | None, list[tuple[str, Any]]] = {}
+            for f in files:
+                if parquet:
+                    read = pq.read_table(pa.BufferReader(contents[f]))
+                    alike.setdefault(pa.struct(read.schema), []).append((f, read))
+                else:
+                    alike.setdefault(None, []).append((f, loads(contents[f])))
+
+            for same in alike.values():
+                if len(same) == 1:
+                    continue
+                merged = directory / f"{_filename(dt.datetime.now(dt.UTC))}.{extension}"
+                # By another name until it is whole, which no read lists
+                partial = f"{merged}.partial"
+                if parquet:
+                    table = pa.concat_tables(read for _, read in same)
+                    pq.write_table(table, partial, filesystem=self._fs)
+                else:
+                    records = [r for _, read in same for r in read]
+                    self._fs.write_bytes(partial, dumps(records))
+                self._fs.mv(partial, str(merged))
+                self._fs.rm([f for f, _ in same])
+                for f, _ in same:
+                    self.__file_types.pop(f, None)
+                    self.__unknown.pop(f, None)
 
     def _write(
         self,
