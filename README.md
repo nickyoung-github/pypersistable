@@ -150,6 +150,11 @@ A nightly job to compact the timestamped files into a single file will improve r
 
 `FSStore` uses [fsspec](https://pypi.org/project/fsspec/), which supports a wide range of file systems.
 
+On S3 (install [s3fs](https://pypi.org/project/s3fs/)), files are written through fsspec and read by duckdb itself,
+which is several times faster than reading them through fsspec: with the credentials and region which are in the
+environment, e.g. those of `AWS_PROFILE`, as s3fs has. duckdb installs its extensions for S3 when first used: if
+it cannot, or the store is of another endpoint, files are read through fsspec, as they are of any other file system.
+
 ### Writing
 
 ```python
@@ -479,7 +484,7 @@ latest object.
 ### Delta
 `DeltaStore` (in `pypersistable.delta_store`: install `pypersistable[delta]`) is an `FSStore` of Parquet whose files are
 those of [Delta Lake](https://delta.io) tables, written with [delta-rs](https://delta-io.github.io/delta-rs/). It is
-tested on a local file system only.
+tested on a local file system and on S3.
 
 ```python
 from pypersistable.delta_store import DeltaStore
@@ -504,7 +509,9 @@ store.compact()  # e.g. nightly
 - Not detected: concurrent writes of an object by writers whose versions of its type differ, as each commits to its
   own schema's table. The later entry time is then the latest version
 - `storage_options` are passed to delta-rs, e.g. the credentials of an object store: it does not use fsspec, so each
-  needs them
+  needs them. On S3, delta-rs takes those of the environment too, but not the region of a profile: set `AWS_REGION`
+- On S3, concurrent writers need nothing else set up, e.g. a table of locks: delta-rs 1.7 commits only if no other
+  writer has since it read the table, which was tested with six processes
 - Tables are read as they are written here: their files are taken from the Delta log and read as `FSStore` reads its
   own. One changed by another writer to use features of Delta which change how files are read, e.g. deletion vectors
   or column mapping, would not be read correctly

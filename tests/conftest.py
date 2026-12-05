@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from uuid import uuid4
 
 import pytest
+from fsspec import url_to_fs
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -16,6 +17,10 @@ from pypersistable.sql_store import SQLStore
 # A PostgreSQL database to test SQLStore with too, e.g. postgresql+psycopg://postgres@localhost/postgres. Each test
 # uses its own schema in it
 POSTGRES_URL = os.environ.get("PYPERSISTABLE_TEST_POSTGRES_URL")
+# Where to test FSStore and DeltaStore, in place of a local directory: e.g. s3://bucket/prefix, whose file system's
+# package and credentials are then needed. Each test uses its own directory in it, which is deleted after. For the
+# tests of every store, in test_stores.py and test_query.py: the others look at the files of a local directory
+FS_URL = os.environ.get("PYPERSISTABLE_TEST_FS_URL")
 STORE_KINDS = (
     "Json",
     "Parquet",
@@ -45,12 +50,18 @@ def make_store(
     store_kind, tmp_path, request
 ) -> Iterator[Callable[..., PersistableStoreBase]]:
     """Makes stores of store_kind sharing their storage, given their other arguments"""
-    if store_kind in ("Json", "Parquet"):
-        yield lambda **kwargs: FSStore(
-            f"file://{tmp_path}", record_format=RecordFormat[store_kind], **kwargs
-        )
-    elif store_kind == "Delta":
-        yield lambda **kwargs: DeltaStore(f"file://{tmp_path}", **kwargs)
+    if store_kind in ("Json", "Parquet", "Delta"):
+        url = f"{FS_URL}/{uuid4().hex}" if FS_URL else f"file://{tmp_path}"
+        if store_kind == "Delta":
+            yield lambda **kwargs: DeltaStore(url, **kwargs)
+        else:
+            yield lambda **kwargs: FSStore(
+                url, record_format=RecordFormat[store_kind], **kwargs
+            )
+        if FS_URL:
+            fs, root = url_to_fs(url)
+            if fs.exists(root):
+                fs.rm(root, recursive=True)
     elif store_kind == "SQLite":
         engine = create_engine(f"sqlite:///{tmp_path}/store.db")
         yield lambda **kwargs: SQLStore(engine, **kwargs)
