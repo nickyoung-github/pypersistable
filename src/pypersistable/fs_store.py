@@ -221,8 +221,9 @@ class FSStore(PersistableStoreBase):
         self._fs, root = url_to_fs(url)
         # fsspec's paths are /-separated for every file system, including local ones on Windows
         self._root = PurePosixPath(root)
-        self._conn = duckdb.connect()
-        self._conn.register_filesystem(self._fs)
+        self.__conn = duckdb.connect()
+        if not self.__reads_s3():
+            self.__conn.register_filesystem(self._fs)
         # Schemas of Parquet files by path, which are never rewritten
         self.__file_types: dict[str, pa.StructType] = {}
         # The fields which each Parquet file read, so compatible, holds and its type lacks
@@ -240,6 +241,32 @@ class FSStore(PersistableStoreBase):
 
     def __repr__(self) -> str:
         return f"FSStore({self._fs.unstrip_protocol(str(self._root))!r}, {self.record_format})"
+
+    def __reads_s3(self) -> bool:
+        """Has duckdb read S3 itself, if that is where the store is: several times faster than through fsspec, which
+        asks of each file again and again. With the credentials and region which are in the environment, as s3fs
+        has: not those of another endpoint, which is read through fsspec, as is any other file system"""
+        protocols = self._fs.protocol
+        if "s3" not in ((protocols,) if isinstance(protocols, str) else protocols):
+            return False
+        if getattr(self._fs, "endpoint_url", None):
+            return False
+        try:
+            # Its extensions for S3 are installed when first used
+            self.__conn.sql("CREATE SECRET (TYPE s3, PROVIDER credential_chain)")
+        except duckdb.Error as e:
+            warnings.warn(
+                f"{self!r} is read through fsspec, which is slower, as duckdb cannot read S3 itself: {e}",
+                stacklevel=3,
+            )
+            return False
+        return True
+
+    def _cursor(self) -> duckdb.DuckDBPyConnection:
+        """A cursor to read with. What the file system remembers of its listings is forgotten, as it may be of before
+        another process wrote: it would then refuse to open a file which it had not listed"""
+        self._fs.invalidate_cache()
+        return self.__conn.cursor()
 
     def _duckdb_path(self, path: str) -> str:
         # duckdb uses the registered filesystem for paths with its protocol, and its own for local paths (faster)
@@ -434,7 +461,7 @@ class FSStore(PersistableStoreBase):
             "QUALIFY row_number() OVER (PARTITION BY {object_id} ORDER BY {entry_time} DESC) = 1"
         )
         # A cursor per read, as reads may run concurrently (see ReadBatch), which a connection does not support
-        with self._conn.cursor() as conn:
+        with self._cursor() as conn:
             return {
                 typ: self.__query(
                     conn,
@@ -465,7 +492,7 @@ class FSStore(PersistableStoreBase):
         # Of the _data of each type's records: the fields persisted, in any file
         data_types: dict[type, pa.StructType] = {}
 
-        with self._conn.cursor() as conn:
+        with self._cursor() as conn:
 
             def run(query: "sa.Select") -> duckdb.DuckDBPyRelation:
                 sql, params = duckdb_sql(query)
@@ -616,7 +643,7 @@ class FSStore(PersistableStoreBase):
         latest = (
             "{entry_time} >= ? AND {entry_time} < ? ORDER BY {entry_time} DESC LIMIT 1"
         )
-        with self._conn.cursor() as conn:
+        with self._cursor() as conn:
             for start, end in pairwise([dt.datetime.min, *starts, dt.datetime.max]):
                 for result in self.__query(conn, typ, latest, [start, end]):
                     try:

@@ -157,7 +157,7 @@ class DeltaStore(FSStore):
         # another of them since, i.e. by a writer with another version of the type, is not seen
         latest = {}
         if files := self._files(typ):
-            with self._conn.cursor() as conn:
+            with self._cursor() as conn:
                 versions = conn.sql(
                     "SELECT _object_id, max(_entry_time) FROM read_parquet(?, union_by_name = true) "
                     "WHERE _object_id IN (SELECT unnest(?)) GROUP BY _object_id",

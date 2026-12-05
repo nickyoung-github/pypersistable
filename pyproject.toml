@@ -47,6 +47,10 @@ sql = [
 delta = [
     "deltalake>=1.7",
 ]
+# The file system of fsspec's for S3
+s3 = [
+    "s3fs",
+]
 # Classes which hold their own objects in Arrow tables, as dataclass-native's do, are stored by them
 native = [
     "dataclass-native",
