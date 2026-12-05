@@ -146,7 +146,17 @@ write in progress, or one failing part way, leaves no reference to an object not
 Reading uses `duckdb` to read the stored Parquet/JSON files. Currently only querying by an object's id
 is supported, but this approach also allows for querying by attributes of the object in future.
 
-A nightly job to compact the timestamped files into a single file will improve read performance.
+A nightly job to compact the timestamped files into a single file will improve read performance: `store.compact()`
+does so, of each type.
+
+- Every version is kept, so what is read as of an earlier time is as it was
+- Of Parquet, the files of each schema a type has been written with are merged into one of their own, so that a
+  field added since still reads as its default
+- A file of 256 MB or more is left as it is, so that all of a type's are not written again each time
+- The files merged are then deleted. A read which had listed one of them is made again, of the file they were
+  merged into
+- It is for when nothing is being written: a file being written is not whole, so cannot be read, and what is written
+  as files are being merged is not merged until next time
 
 `FSStore` uses [fsspec](https://pypi.org/project/fsspec/), which supports a wide range of file systems.
 
