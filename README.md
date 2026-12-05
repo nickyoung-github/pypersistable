@@ -7,8 +7,8 @@ Any type that `pydantic.TypeAdapter` can handle (dataclasses, pydantic models et
 Objects are persisted as JSON or Parquet (with some caveats, see [Parquet](#parquet)). It could likely be extended
 to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
 
-There are some components, such as [DiscriminatedUnion](#discriminatedunion), [ArrowConverter](#parquet)
-and [ValidatingDataclassMeta](#validating-dataclasses), which can be used standalone. These may be moved out to separate packages in future.
+There are some components, such as [DiscriminatedUnion](#discriminatedunion) and [ArrowConverter](#parquet),
+which can be used standalone. These may be moved out to separate packages in future.
 
 ## Defining persistable objects
 
@@ -510,38 +510,27 @@ store.compact()  # e.g. nightly
   or column mapping, would not be read correctly
 
 ## Validating dataclasses
->`ValidatingDataclassMeta` can be used independently of the `Persistable` framework
-
-`ValidatingDataclassMeta` validates each value assigned to a field of a dataclass, with pydantic: in
-`__init__` (including defaults and `__post_init__`) and on any subsequent setting of fields.
+A dataclass is validated by pydantic when it is read, but not when it is made, or its fields are set. For that, make
+it a pydantic dataclass, of a config which validates defaults and assignments:
 
 ```python
-from dataclasses import dataclass, field
+from pydantic import ConfigDict
+from pydantic.dataclasses import dataclass
 
-from pypersistable import ValidatingDataclassMeta
+from pypersistable import Identifiable, IdField
 
 
-@dataclass(slots=True)
-class Hound(metaclass=ValidatingDataclassMeta):
-    name: str
+@dataclass(config=ConfigDict(validate_assignment=True, validate_default=True))
+class Hound(Identifiable):
+    name: IdField[str]
     heads: int = 1
-    tricks: list[str] = field(default_factory=list)
 
 
-hound = Hound(name="Cerberus", heads=3)
-hound.heads = "3"  # Coerced to 3, as pydantic is not in strict mode
+hound = Hound(
+    name="Cerberus", heads="3"
+)  # Coerced to 3, as pydantic is not in strict mode
 hound.heads = "three"  # Raises pydantic.ValidationError
 ```
 
-- Dataclasses with or without slots, frozen dataclasses and subclasses are supported
-- Field types are resolved on first assignment, so may refer to classes defined later, and `Annotated` constraints
-  (e.g. `annotated_types.Gt`) apply
-- The value pydantic returns post validation is the one stored: e.g. a copy of an assigned list
-- Validation by the descriptors is disabled when dataclass instances are being constructed by pydantic validation,
-  e.g. while reading persistable objects or calling `TypeAdapter(MyDataclass).validate_python(...)`, as pydantic has
-  validated the fields already. Assignments in `__post_init__` are still validated, but instances constructed
-  normally by custom pydantic validators are not
-- `ClassVar` and `InitVar` fields, and fields whose class attribute is a data descriptor (e.g. a property), are not
-  validated
-- Without slots, the default of an `init=False` field that is never assigned is not validated
-- Combining with another metaclass (e.g. `ABCMeta`) requires one derived from both
+It is persisted as any other dataclass is. `ValidatingDataclassMeta`, which did this of a plain dataclass, has been
+removed.
