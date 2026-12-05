@@ -517,6 +517,9 @@ store.compact()  # e.g. nightly
 - Tables are read as they are written here: their files are taken from the Delta log and read as `FSStore` reads its
   own. One changed by another writer to use features of Delta which change how files are read, e.g. deletion vectors
   or column mapping, would not be read correctly
+- A table may be registered with another engine, and written to by it, if it uses no such feature: tested with
+  Databricks, as an external table of Unity Catalog, whose `OPTIMIZE`, `DELETE` and `UPDATE` left tables which
+  are read and written to here as before. It writes times without their zone, which are read as of UTC
 
 ## Validating dataclasses
 A dataclass is validated by pydantic when it is read, but not when it is made, or its fields are set. For that, make

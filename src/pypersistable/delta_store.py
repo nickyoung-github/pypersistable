@@ -159,7 +159,7 @@ class DeltaStore(FSStore):
         if files := self._files(typ):
             with self._cursor() as conn:
                 versions = conn.sql(
-                    "SELECT _object_id, max(_entry_time) FROM read_parquet(?, union_by_name = true) "
+                    "SELECT _object_id, max(_entry_time)::TIMESTAMPTZ FROM read_parquet(?, union_by_name = true) "
                     "WHERE _object_id IN (SELECT unnest(?)) GROUP BY _object_id",
                     params=[files, ids],
                 ).to_arrow_table()

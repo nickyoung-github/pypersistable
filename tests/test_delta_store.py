@@ -1,13 +1,16 @@
 """Tests of DeltaStore's own behaviour: see test_stores for those of every store"""
 
 import datetime as dt
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from uuid import UUID
 
 import pyarrow.parquet as pq
 import pytest
 from deltalake import DeltaTable
 from deltalake.exceptions import CommitFailedError, DeltaError
+from deltalake.transaction import AddAction
 from models import Evolving, EvolvingBefore, Node, registry
 
 from pypersistable import (
@@ -156,6 +159,43 @@ def test_time_is_not_queried(store):
         with pytest.raises(UnsupportedTypeError, match="cannot query (wait|at)"):
             store.exec(select(Timed).where(column == value))
     assert store.exec(select(Timed).where(Timed.c.key == KEY)) == [timed]
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="No way to set the time zone")
+def test_times_without_a_zone_are_of_utc(make_store, tmp_path, monkeypatch):
+    first = dt.datetime.now(dt.UTC)
+    node = Node(name="a")
+    node.write(make_store())
+
+    # As Spark rewrites a table's files, e.g. to merge them: its times as INT96, which has no zone
+    (table,) = tables(tmp_path, "Node")
+    (uri,) = table.file_uris()
+    file = Path(uri.removeprefix("file://")).with_name("spark.parquet")
+    pq.write_table(pq.read_table(uri), file, use_deprecated_int96_timestamps=True)
+    stat = file.stat()
+    added = AddAction(
+        file.name, stat.st_size, {}, int(stat.st_mtime * 1000), False, "{}"
+    )
+    table.create_write_transaction([added], "overwrite", table.schema())
+    assert pq.read_schema(file).field("_entry_time").type.tz is None
+
+    # Wherever this is: they are not read as of its zone
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        store = make_store()
+        read = Node.read(store, name="a")
+        entered = read.object_entry_time
+        assert read == node and entered and first < entered < dt.datetime.now(dt.UTC)
+        with pytest.raises(UnknownObjectError):
+            Node.read(store, name="a", entry_time=first)
+        # Nor compared as if they were, when it is written again
+        read.next = Node(name="b")
+        read.write(store)
+        assert Node.read(make_store(), name="a") == read
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_table_yet_to_be_made_is_ignored(store, tmp_path):
