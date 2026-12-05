@@ -626,25 +626,29 @@ class FSStore(PersistableStoreBase):
             return
 
         parquet = self.record_format is RecordFormat.Parquet
-        if parquet and (
-            problems := {
-                p
-                for f in self._files(typ)
-                for changed, unknown in [self.__differences(typ, f)]
-                for p in (*changed, *(f"{u} has been removed" for u in unknown))
-            }
-        ):
+        files = self._files(typ) if parquet else ()
+        if problems := {
+            p
+            for f in files
+            for changed, unknown in [self.__differences(typ, f)]
+            for p in (*changed, *(f"{u} has been removed" for u in unknown))
+        }:
             raise IncompatibleSchemaError(
                 f"{typ.__qualname__}: {'; '.join(sorted(problems))}"
             )
 
-        # The latest object written under each schema (or before the first recorded)
+        # The latest object written under each schema (or before the first recorded): if any is, which the files of
+        # Parquet have said already, as listing them again is slow where they are far away
         starts = [_entry_time(PurePosixPath(v).name) for v in versions]
         latest = (
             "{entry_time} >= ? AND {entry_time} < ? ORDER BY {entry_time} DESC LIMIT 1"
         )
         with self._cursor() as conn:
-            for start, end in pairwise([dt.datetime.min, *starts, dt.datetime.max]):
+            for start, end in pairwise(
+                [dt.datetime.min, *starts, dt.datetime.max]
+                if files or not parquet
+                else []
+            ):
                 for result in self.__query(conn, typ, latest, [start, end]):
                     try:
                         record = self._validate(
