@@ -25,6 +25,7 @@ from uuid import UUID
 
 import pyarrow as pa
 from pydantic import AwareDatetime, BaseModel, NaiveDatetime
+from pydantic_addons import frozendict
 
 # (converter, hint, Annotated metadata) -> arrow type, or None if not handled
 type TypeHandler = Callable[[ArrowConverter, Any, tuple[Any, ...]], pa.DataType | None]
@@ -144,7 +145,7 @@ class ArrowConverter:
                 )
             return pa.list_(self.arrow_type(item_types.pop()))
 
-        if origin in (dict, Mapping):
+        if origin in (dict, Mapping, frozendict):
             key_type, item_type = (self.arrow_type(a) for a in args)
             if pa.types.is_nested(key_type):
                 # Converted to unhashable lists or dicts

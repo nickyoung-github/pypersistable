@@ -42,7 +42,7 @@ from pydantic import (
     PrivateAttr,
     ValidationError,
 )
-from pydantic_addons import Shared
+from pydantic_addons import Shared, frozendict
 
 from pypersistable import (
     DiscriminatedUnion,
@@ -1307,3 +1307,31 @@ def test_removed_union_member_raises(store, store_kind, redefine):
     match = "_data.pet.int has been removed" if store_kind in PARQUET else "cannot read"
     with pytest.raises(IncompatibleSchemaError, match=match):
         HoldsPetFewer(name="new", pet="a").write(store)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Caps(Identifiable):
+    name: IdField[str]
+    by_desk: frozendict[str, float] = frozendict()
+    by_role: frozendict[str, Reference[Counterparty]] = frozendict()
+
+
+registry.register("Caps", Caps)
+
+
+def test_frozendict(store, make_store):
+    acme = Counterparty(name="Acme")
+    caps = Caps(
+        name="c",
+        by_desk=frozendict({"rates": 1.5, "credit": 2.0}),
+        by_role=frozendict({"lead": acme}),
+    )
+    caps.write(store)
+    for reader in (store, make_store()):
+        read = Caps.read(reader, name="c")
+        assert read == caps
+        assert type(read.by_desk) is type(read.by_role) is frozendict
+        assert read.by_role["lead"] == acme
+    assert Caps.read(store, name="c").by_role["lead"].object_entry_time is not None
+    Caps(name="none").write(store)
+    assert Caps.read(make_store(), name="none").by_desk == frozendict()

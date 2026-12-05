@@ -390,8 +390,8 @@ The Parquet schema is generated from the type hints, with:
   ascending order
 - A `tuple` of given items, e.g. `tuple[int, str]`, as a struct of a field for each, named by its position: so they
   may differ in type
-- `dict` as maps, in ascending order of key, whose keys must be scalar: composite ones, e.g. tuples, raise
-  `UnsupportedTypeError`
+- `dict`, and pydantic-addons' `frozendict`, as maps, in ascending order of key, whose keys must be scalar:
+  composite ones, e.g. tuples, raise `UnsupportedTypeError`
 - `UUID` as strings
 - `Reference` as the referenced object's `object_id`
 - `DiscriminatedUnion` as a struct of a nullable field per member, named by its type specifier
@@ -437,8 +437,8 @@ place of pydantic: converting between how it holds each column and how that is s
   is the same, so either reads what the other wrote, and queries are as of any class
 - Its objects are not validated by pydantic when read
 - A class is stored by pydantic, as any other, if it holds a `Reference` to any of several classes, or one within
-  an embedded class or other than alone, optional, or in a `tuple[T, ...]` or the values of a `Mapping`: or if
-  a column is held in a way which is not understood
+  an embedded class or other than alone, optional, or in a `tuple[T, ...]` or the values of a `Mapping` or a
+  `frozendict`: or if a column is held in a way which is not understood
 - The JSON format and `SQLStore` store every class by pydantic
 
 ### SQL

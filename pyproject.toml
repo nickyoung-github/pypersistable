@@ -27,7 +27,7 @@ dependencies = [
     "orjson",
     "pyarrow",
     "pydantic>2.0",
-    "pydantic-addons>=1.1.0",
+    "pydantic-addons>=1.2.0",
 ]
 
 [project.optional-dependencies]
@@ -62,9 +62,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools_scm]
 version_file = "src/pypersistable/_version.py"
 
-# Until they are released: dataclass-native with the methods of HeldInArrow, which pydantic-addons is to have
+# Until it is released: dataclass-native with the methods of HeldInArrow, and with frozendict fields
 [tool.uv.sources]
-dataclass-native = { git = "https://github.com/nickyoung-github/dataclass-native", rev = "de707b12ba6694b1a3e01ac70bf7f4668f69c0ef" }
+dataclass-native = { git = "https://github.com/nickyoung-github/dataclass-native", rev = "a40002a6a8f1c204bea67081ac85e6075f8d5ffc" }
 
 [dependency-groups]
 dev = [
@@ -72,6 +72,10 @@ dev = [
     "pyright>=1.1.414",
     "ruff>=0.17.5",
 ]
+
+[tool.ruff.lint.flake8-bugbear]
+# Which cannot be changed, so may be a default
+extend-immutable-calls = ["pydantic_addons.frozendict"]
 
 [tool.pyright]
 include = ["src", "tests", "examples"]
