@@ -55,6 +55,13 @@ def test_not_equal_to_other_types():
     assert PersistableId("abc", typ=Counterparty) != "Counterparty/abc"
 
 
+def test_repr_is_of_its_text():
+    assert (
+        repr(PersistableId("abc", typ=Counterparty))
+        == "PersistableId(Counterparty/abc)"
+    )
+
+
 def test_pydantic_validates_from_str_and_serialises_to_str():
     adapter = TypeAdapter(PersistableId)
     oid = PersistableId("abc", typ=Counterparty)

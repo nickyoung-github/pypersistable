@@ -44,24 +44,29 @@ class ReferenceResolver:
 class ReferenceCollector:
     """Collects referenced objects when writing, so that they are persisted too.
 
-    Each object's id is computed once, however often it is referenced. Set referrer to the id of the object being
-    serialised to record what it references in graph. Ids of unequal objects sharing them are added to conflicts.
-    instances holds every instance of each object, as equal instances may be distinct.
+    Each object's id is computed once, however often it is referenced. Ids are as their text, which is what is
+    persisted of them: and is hashed and compared without calling Python, as each is many times in a write. Set
+    referrer to the id of the object being serialised to record what it references in graph. Ids of unequal objects
+    sharing them are added to conflicts. instances holds every instance of each object, as equal instances may be
+    distinct, and ids the id which each text is of.
     """
 
     def __init__(self):
         # By id(obj), which is safe as the objects outlive the write
-        self.__ids: dict[int, PersistableId] = {}
-        self.instances: dict[PersistableId, list[Persistable]] = {}
-        self.__new: dict[PersistableId, Persistable] = {}
-        self.referrer: PersistableId | None = None
-        self.graph: dict[PersistableId, set[PersistableId]] = {}
-        self.conflicts: set[PersistableId] = set()
+        self.__ids: dict[int, str] = {}
+        self.ids: dict[str, PersistableId] = {}
+        self.instances: dict[str, list[Persistable]] = {}
+        self.__new: dict[str, Persistable] = {}
+        self.referrer: str | None = None
+        self.graph: dict[str, set[str]] = {}
+        self.conflicts: set[str] = set()
 
-    def add(self, obj: Persistable) -> PersistableId:
+    def add(self, obj: Persistable) -> str:
         if (object_id := self.__ids.get(id(obj))) is None:
-            object_id = self.__ids[id(obj)] = obj.object_id
+            of = obj.object_id
+            object_id = self.__ids[id(obj)] = str(of)
             if (instances := self.instances.get(object_id)) is None:
+                self.ids[object_id] = of
                 self.instances[object_id] = [obj]
                 self.__new[object_id] = obj
             else:
@@ -75,7 +80,7 @@ class ReferenceCollector:
 
         return object_id
 
-    def take(self) -> dict[PersistableId, Persistable]:
+    def take(self) -> dict[str, Persistable]:
         """Objects added since the last take, by id"""
         new, self.__new = self.__new, {}
         return new
@@ -125,7 +130,7 @@ class _Reference:
                 # Serialise by value, via the schema so that any context still applies
                 return serialiser(value)
 
-            return str(collector.add(value))
+            return collector.add(value)
 
         return with_info_wrap_validator_function(
             validate,

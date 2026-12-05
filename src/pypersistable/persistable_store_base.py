@@ -3,7 +3,14 @@ import getpass
 import math
 import socket
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, make_dataclass
 from functools import cache
 from graphlib import CycleError, TopologicalSorter
@@ -200,10 +207,9 @@ class PersistableStoreBase(PersistableStore):
         entry_time: dt.datetime = dt.datetime.max,
     ) -> dict[PersistableId, Persistable]:
         """The latest versions of the objects, as of the times, except those deleted"""
-        records = self.__read(
-            object_ids, effective_time, entry_time, ReferenceResolver()
-        )
-        return {i: r._data for i, r in records.items() if r._active}
+        ids = {str(i): i for i in object_ids}
+        records = self.__read(ids, effective_time, entry_time, ReferenceResolver())
+        return {ids[i]: r._data for i, r in records.items() if r._active}
 
     def exec[T: Persistable](
         self,
@@ -223,38 +229,36 @@ class PersistableStoreBase(PersistableStore):
 
     def __read(
         self,
-        object_ids: Iterable[PersistableId],
+        requested: Mapping[str, PersistableId],
         effective_time: dt.datetime,
         entry_time: dt.datetime,
         resolver: ReferenceResolver,
-        results: dict[PersistableId, tuple[type[Persistable], Any]] | None = None,
-    ) -> dict[PersistableId, _DataRecord]:
+        given: Collection[str] = (),
+        results: dict[str, tuple[type[Persistable], Any]] | None = None,
+    ) -> dict[str, _DataRecord]:
         # What was read of each object, and the objects it references: which its record holds the ids of. Added to
-        # results, if given
-        given = dict(resolver.resolved)
+        # results, if given. Ids are as their text, as that is hashed and compared without calling Python: which
+        # each of them is, many times over. given is those of the objects which the resolver has
+        ids = dict(requested)
         results = {} if results is None else results
-        graph: dict[PersistableId, set[PersistableId]] = {}
-        to_fetch = requested = set(object_ids)
+        graph: dict[str, list[str]] = {}
+        to_fetch = set(ids)
         # A level of references at a time, as of the same times. They resolve to their latest versions, even if deleted
         while to_fetch:
             by_type: dict[type[Persistable], set[PersistableId]] = {}
-            for object_id in to_fetch:
+            for text in to_fetch:
+                if (object_id := ids.get(text)) is None:
+                    object_id = ids[text] = PersistableId.parse(text)
                 by_type.setdefault(object_id.typ, set()).add(object_id)
 
             to_fetch = set()
             for typ, found in self._read(by_type, effective_time, entry_time).items():
                 for result in found:
-                    object_id, references = self._ids(result)
-                    object_id = PersistableId.parse(object_id)
-                    results[object_id] = (typ, result)
-                    # But for those the resolver was given: each looked up, as subtracting given's keys would hash
-                    # them all, for every result
-                    graph[object_id] = {
-                        r
-                        for r in map(PersistableId.parse, references)
-                        if r not in given
-                    }
-                    to_fetch |= graph[object_id]
+                    text, references = self._ids(result)
+                    results[text] = (typ, result)
+                    # But for those the resolver was given
+                    graph[text] = referenced = [r for r in references if r not in given]
+                    to_fetch.update(referenced)
 
             # Not those found, but again any not: a concurrent write may have written them since
             to_fetch -= results.keys()
@@ -264,42 +268,36 @@ class PersistableStoreBase(PersistableStore):
             raise RuntimeError(f"Failed to load references {missing!r}")
 
         # Each validated once, after those it references, which it then holds: those which may be together, by type
-        ret: dict[PersistableId, _DataRecord] = {}
-        sorter = TopologicalSorter(graph)
-        sorter.prepare()
-        while sorter.is_active():
-            ready = sorter.get_ready()
-            together: dict[type[Persistable], list[PersistableId]] = {}
-            for object_id in ready:
-                together.setdefault(results[object_id][0], []).append(object_id)
+        ret: dict[str, _DataRecord] = {}
+        for level in _levels(graph):
+            together: dict[type[Persistable], list[str]] = {}
+            for text in level:
+                together.setdefault(results[text][0], []).append(text)
             for typ, of_type in together.items():
-                found = [results[i][1] for i in of_type]
+                found = [results[text][1] for text in of_type]
                 records = self._validate_all(typ, found, resolver)
-                for object_id, record in zip(of_type, records, strict=True):
-                    ret[object_id] = record
+                for text, record in zip(of_type, records, strict=True):
+                    ret[text] = record
                     record._data._set_object_entry_time(record._entry_time)
-                    resolver.resolved.setdefault(object_id, record._data)
-            sorter.done(*ready)
+                    resolver.resolved.setdefault(ids[text], record._data)
 
-        return {i: r for i, r in ret.items() if i in requested}
+        return {text: ret[text] for text in requested if text in ret}
 
     def __current(
-        self,
-        object_ids: Iterable[PersistableId],
-        given: Mapping[PersistableId, Persistable],
-    ) -> tuple[dict[PersistableId, _DataRecord], Callable[[PersistableId], str | None]]:
-        # The latest records, including deleted ones. Each holds those of given which it references, whatever their
-        # versions, as comparing records needs only their ids: so the rest of what it references is read, but in a
-        # write that is only what an object referenced and no longer does. And why writing over one would lose what
-        # it holds, if it would
+        self, ids: Mapping[str, PersistableId], given: Mapping[str, Persistable]
+    ) -> tuple[dict[str, _DataRecord], Callable[[str], str | None]]:
+        # The latest records, including deleted ones, by the text of their ids. Each holds those of given which it
+        # references, whatever their versions, as comparing records needs only their ids: so the rest of what it
+        # references is read, but in a write that is only what an object referenced and no longer does. And why
+        # writing over one would lose what it holds, if it would
         resolver = ReferenceResolver()
-        resolver.resolved.update(given)
+        resolver.resolved.update((ids[i], obj) for i, obj in given.items())
         results = {}
         current = self.__read(
-            object_ids, dt.datetime.max, dt.datetime.max, resolver, results
+            ids, dt.datetime.max, dt.datetime.max, resolver, given, results
         )
 
-        def loses(object_id: PersistableId) -> str | None:
+        def loses(object_id: str) -> str | None:
             typ, result = results[object_id]
             if unknown := list(self._unknown(typ, result, current[object_id])):
                 return f"{object_id} holds {', '.join(unknown)}, which {typ.__qualname__} lacks"
@@ -322,7 +320,7 @@ class PersistableStoreBase(PersistableStore):
 
     def __dump(
         self,
-        object_id: PersistableId,
+        object_id: str,
         obj: Persistable,
         metadata: dict[str, Any],
         context: dict[str, Any],
@@ -331,9 +329,9 @@ class PersistableStoreBase(PersistableStore):
         if (referenced := self._referenced(obj)) is not None:
             # As it is: what it references is collected as serialising it would, or is of the ids it has
             collector: ReferenceCollector | None = context.get(COLLECTOR)
-            add = collector.add if collector else (lambda held: held.object_id)
+            add = collector.add if collector else (lambda held: str(held.object_id))
             return {
-                "_object_id": str(object_id),
+                "_object_id": object_id,
                 "_active": active,
                 "_references": (),
                 **metadata,
@@ -343,13 +341,13 @@ class PersistableStoreBase(PersistableStore):
                 },
             }
         record = self.record_type(type(obj))(
-            _object_id=str(object_id), _data=obj, _active=active, **metadata
+            _object_id=object_id, _data=obj, _active=active, **metadata
         )
         return self._serialise(record, context)
 
     def __conflict(
         self,
-        object_id: PersistableId,
+        object_id: str,
         instances: Iterable[Persistable],
         stored: ObjectRecord,
     ) -> str | None:
@@ -388,42 +386,39 @@ class PersistableStoreBase(PersistableStore):
 
         context: dict[str, Any] = {COLLECTOR: collector}
 
-        records: dict[PersistableId, dict[str, Any]] = {}
+        records: dict[str, dict[str, Any]] = {}
         while new := collector.take():
             for object_id, obj in new.items():
                 collector.referrer = object_id
                 record = self.__dump(object_id, obj, metadata, context)
                 # Those collected as it was serialised: with it, so that a read finds them without validating it
-                record["_references"] = sorted(
-                    map(str, collector.graph.get(object_id, ()))
-                )
+                record["_references"] = sorted(collector.graph.get(object_id, ()))
                 records[object_id] = record
 
         if collector.conflicts:
             raise ValueError(
-                f"Different objects with the same id: {', '.join(map(str, collector.conflicts))}"
+                f"Different objects with the same id: {', '.join(collector.conflicts)}"
             )
 
         try:
-            TopologicalSorter(collector.graph).prepare()
+            _levels(collector.graph)
         except CycleError as e:
             # Could not be read: each object must be constructed before those referencing it
-            raise ValueError(
-                f"Reference cycle: {' -> '.join(map(str, e.args[1]))}"
-            ) from None
+            raise ValueError(f"Reference cycle: {' -> '.join(e.args[1])}") from None
 
         # Before reading their current versions, which may fail if they cannot be
-        instances = collector.instances
-        self._check_types({type(objs[0]) for objs in instances.values()})
+        instances, ids = collector.instances, collector.ids
+        types = {i: type(objs[0]) for i, objs in instances.items()}
+        self._check_types(set(types.values()))
 
         # Versions of the objects written or found unchanged
-        versions: dict[PersistableId, dt.datetime] = {}
+        versions: dict[str, dt.datetime] = {}
         conflicts: list[str] = []
         # The ids already worked out, of the objects the current versions are given
         collector.referrer = None
 
         current, loses = self.__current(
-            records, {i: objs[0] for i, objs in instances.items()}
+            {i: ids[i] for i in records}, {i: objs[0] for i, objs in instances.items()}
         )
         lost: list[str] = []
         for i, stored in current.items():
@@ -449,10 +444,11 @@ class PersistableStoreBase(PersistableStore):
 
         if records:
             expected = {
-                i: s._entry_time if (s := current.get(i)) else None for i in records
+                ids[i]: s._entry_time if (s := current.get(i)) else None
+                for i in records
             }
             self._write(
-                _batches(records, collector.graph),
+                _batches(records, collector.graph, types),
                 entry_time,
                 {} if force_overwrite else expected,
             )
@@ -473,12 +469,15 @@ class PersistableStoreBase(PersistableStore):
         Their persisted data is kept: reads as of earlier times find them. Objects not persisted, or already deleted, are
         ignored. Raises WriteConflictError, unless force_overwrite, as write does.
         """
-        instances: dict[PersistableId, list[Persistable]] = {}
+        instances: dict[str, list[Persistable]] = {}
+        ids: dict[str, PersistableId] = {}
         for obj in objects:
-            instances.setdefault(obj.object_id, []).append(obj)
+            object_id = obj.object_id
+            ids[text := str(object_id)] = object_id
+            instances.setdefault(text, []).append(obj)
         self._check_types({type(objs[0]) for objs in instances.values()})
         # With what they reference, read: as persisted, which the objects given may no longer be
-        current, loses = self.__current(instances, {})
+        current, loses = self.__current(ids, {})
         current = {i: r for i, r in current.items() if r._active}
         self.__raise_conflicts(
             [
@@ -502,10 +501,10 @@ class PersistableStoreBase(PersistableStore):
                 object_id, stored._data, metadata, context, active=False
             )
             record["_references"] = list(stored._references)
-            by_type.setdefault(object_id.typ, []).append(record)
+            by_type.setdefault(ids[object_id].typ, []).append(record)
 
         if by_type:
-            expected = {i: r._entry_time for i, r in current.items()}
+            expected = {ids[i]: r._entry_time for i, r in current.items()}
             self._write(
                 list(by_type.items()),
                 entry_time,
@@ -517,33 +516,69 @@ class PersistableStoreBase(PersistableStore):
 
 
 def _batches(
-    records: Mapping[PersistableId, dict[str, Any]],
-    graph: Mapping[PersistableId, set[PersistableId]],
+    records: Mapping[str, dict[str, Any]],
+    graph: Mapping[str, Collection[str]],
+    types: Mapping[str, type[Persistable]],
 ) -> list[tuple[type[Persistable], list[dict[str, Any]]]]:
-    """The records, in few batches of one type, each after the batches of the objects it references"""
+    """The records, in few batches of one type, each after the batches of the objects it references: given, by id,
+    what each references and the type of each"""
     batches: list[tuple[type[Persistable], list[dict[str, Any]]]] = []
-    positions: dict[PersistableId, int] = {}
-    # Referenced objects first
-    for i in TopologicalSorter({i: graph.get(i, ()) for i in records}).static_order():
-        if i not in records:
-            continue  # Unchanged, so not written
+    positions: dict[str, int] = {}
+    # Referenced objects first. Those unchanged are not written
+    levels = _levels({i: graph.get(i, ()) for i in records})
+    for i in (i for level in levels for i in level):
+        typ = types[i]
         # In or after the batches of the objects it references: after, if of another type
         after = max(
             (
-                positions[r] + (r.typ is not i.typ)
+                positions[r] + (types[r] is not typ)
                 for r in graph.get(i, ())
                 if r in positions
             ),
             default=0,
         )
         positions[i] = next(
-            (p for p in range(after, len(batches)) if batches[p][0] is i.typ),
+            (p for p in range(after, len(batches)) if batches[p][0] is typ),
             len(batches),
         )
         if positions[i] == len(batches):
-            batches.append((i.typ, []))
+            batches.append((typ, []))
         batches[positions[i]][1].append(records[i])
     return batches
+
+
+def _levels[K](graph: Mapping[K, Collection[K]]) -> list[list[K]]:
+    """The nodes of a graph, which is of each to those it references, in levels: each after all those it references.
+    What is referenced but is not a node of the graph is of no level. Raises graphlib's CycleError if any references
+    itself, directly or through others"""
+    # How many of each node's references are yet to be of a level, and what references each
+    waiting: dict[K, int] = {}
+    referrers: dict[K, list[K]] = {}
+    for node, referenced in graph.items():
+        within = 0
+        for r in referenced:
+            if r in graph:
+                within += 1
+                referrers.setdefault(r, []).append(node)
+        waiting[node] = within
+
+    levels: list[list[K]] = []
+    level = [node for node, within in waiting.items() if not within]
+    found = 0
+    while level:
+        levels.append(level)
+        found += len(level)
+        following = []
+        for node in level:
+            for referrer in referrers.get(node, ()):
+                waiting[referrer] -= 1
+                if not waiting[referrer]:
+                    following.append(referrer)
+        level = following
+    if found < len(graph):
+        # Says which do
+        TopologicalSorter(graph).prepare()
+    return levels
 
 
 def _lost(persisted: Any, read: Any, path: tuple[str, ...] = ()) -> Iterator[str]:
@@ -560,7 +595,7 @@ def _lost(persisted: Any, read: Any, path: tuple[str, ...] = ()) -> Iterator[str
             yield from _lost(*values, path)
 
 
-def _ids(held: Any, of: Callable[[Persistable], PersistableId]) -> Any:
+def _ids(held: Any, of: Callable[[Persistable], str]) -> Any:
     """The ids of the objects which a field holds, alone or in tuples and mappings: as it holds them"""
     if held is None:
         return None
@@ -568,7 +603,7 @@ def _ids(held: Any, of: Callable[[Persistable], PersistableId]) -> Any:
         return [_ids(h, of) for h in held]
     if isinstance(held, Mapping):
         return {k: _ids(h, of) for k, h in held.items()}
-    return str(of(held))
+    return of(held)
 
 
 def _same(stored: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
