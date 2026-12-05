@@ -24,6 +24,7 @@ from .arrow import (
     python_value,
     python_values,
 )
+from .held_in_arrow import Held, held
 from .persistable import Persistable
 from .persistable_id import PersistableId
 from .persistable_store import IncompatibleSchemaError
@@ -154,6 +155,44 @@ def _members(hint: Any, metadata: tuple[Any, ...]) -> dict[str, Any] | None:
     return {tag(member): member for member in get_args(hint)}
 
 
+def _present(array: pa.Array, file_type: pa.DataType) -> pa.Array:
+    # As _drop_absent, of an array: without the struct fields which its file has not, which casting filled with nulls
+    if array.type == file_type:
+        return array
+    mask = array.is_null() if array.null_count else None
+    if pa.types.is_struct(array.type):
+        kept = [f for f in array.type if file_type.get_field_index(f.name) >= 0]
+        arrays = [
+            _present(array.field(f.name), file_type.field(f.name).type) for f in kept
+        ]
+        fields = [f.with_type(a.type) for f, a in zip(kept, arrays, strict=True)]
+        return pa.StructArray.from_arrays(arrays, fields=fields, mask=mask)
+    if pa.types.is_map(array.type):
+        items = _present(array.items, file_type.item_type)
+        return pa.MapArray.from_arrays(array.offsets, array.keys, items, mask=mask)
+    values = _present(array.values, file_type.value_type)
+    return pa.ListArray.from_arrays(array.offsets, values, mask=mask)
+
+
+class _Row(dict):
+    """A record read of a Parquet file, of a class which holds its own objects in Arrow tables: but for its _data,
+    which is where it was read, at index of data. unknown is the fields which its file holds and its type lacks"""
+
+    def __init__(
+        self,
+        record: dict[str, Any],
+        data: pa.Array,
+        index: int,
+        file: str,
+        unknown: list[str],
+    ):
+        super().__init__(record)
+        self.data = data
+        self.index = index
+        self.file = file
+        self.unknown = unknown
+
+
 class _Holding(dict):
     """A record read of a Parquet file which holds fields its type lacks: unknown"""
 
@@ -192,6 +231,8 @@ class FSStore(PersistableStoreBase):
         self.__checked_types: set[type[Persistable]] = set()
         # Those of them which are earlier versions of themselves: of a schema recorded, but not the latest
         self.__earlier: set[type[Persistable]] = set()
+        # How each class which holds its own objects in Arrow tables holds them: None of one which does not
+        self.__held: dict[type[Persistable], Held | None] = {}
 
     @property
     def record_format(self) -> RecordFormat:
@@ -248,12 +289,39 @@ class FSStore(PersistableStoreBase):
         """column, of the field at path, whose type hint is hint, as a query compares it"""
         return column
 
+    def __holds(self, typ: type[Persistable]) -> Held | None:
+        """How typ holds its own objects in Arrow tables, if it does and they are stored as Parquet"""
+        if self.record_format is not RecordFormat.Parquet:
+            return None
+        try:
+            return self.__held[typ]
+        except KeyError:
+            found = self.__held[typ] = held(typ, self._arrow)
+            return found
+
+    def _referenced(self, obj: Persistable) -> Mapping[str, Any] | None:
+        holds = self.__holds(type(obj))
+        return holds and holds.referenced(obj)
+
     def _table(self, typ: type[Persistable], records: list[dict[str, Any]]) -> pa.Table:
         """The records of typ, as _serialise returns them, as Parquet holds them"""
         schema = self._arrow.arrow_schema(self.record_type(typ))
-        return pa.Table.from_pylist(
-            self._arrow.arrow_value(records, pa.list_(pa.struct(schema))), schema=schema
+        if (holds := self.__holds(typ)) is None:
+            return pa.Table.from_pylist(
+                self._arrow.arrow_value(records, pa.list_(pa.struct(schema))),
+                schema=schema,
+            )
+
+        # Each holds its object, which the class makes the data of: the rest is as of any record
+        rest = pa.schema([f for f in schema if f.name != "_data"])
+        plain = [{name: r[name] for name in rest.names} for r in records]
+        table = pa.Table.from_pylist(
+            self._arrow.arrow_value(plain, pa.list_(pa.struct(rest))), schema=rest
         )
+        data = holds.data(
+            [r["_data"] for r in records], [r["_referenced"] for r in records]
+        )
+        return table.append_column(schema.field("_data"), data).select(schema.names)
 
     def __query(
         self,
@@ -322,15 +390,33 @@ class FSStore(PersistableStoreBase):
                     stacklevel=2,
                 )
 
-        records: list[Any] = python_values(pa.table(columns).cast(schema))
+        read = pa.table(columns).cast(schema)
+        # Of a class which holds its own objects in Arrow tables, the data is left as read: for it to make them of
+        data = None
+        if self.__holds(typ) is not None:
+            data = read.column("_data").combine_chunks()
+            read = read.drop_columns(["_data"])
+        records: list[Any] = python_values(read)
 
-        record_type = pa.struct(schema)
+        record_type = pa.struct(read.schema)
+        # Of the fields read: so that a file which has them all is told to at once
+        file_types = {
+            f: pa.struct(
+                [of for of in self._file_type(f) if of.name in read.schema.names]
+            )
+            for f in set(filenames)
+        }
         records = [
-            _drop_absent(r, record_type, self._file_type(f))
+            _drop_absent(r, record_type, file_types[f])
             for r, f in zip(records, filenames, strict=True)
         ]
         if holds_tuples(record_type):
             records = [python_value(r, record_type) for r in records]
+        if data is not None:
+            return [
+                _Row(r, data, index, f, self.__unknown[f])
+                for index, (r, f) in enumerate(zip(records, filenames, strict=True))
+            ]
         if any(self.__unknown[f] for f in set(filenames)):
             records = [
                 _Holding(r, unknown) if (unknown := self.__unknown[f]) else r
@@ -438,9 +524,51 @@ class FSStore(PersistableStoreBase):
             context={**context, AS_STRUCT: parquet},
         )
 
+    def _validate_all(
+        self,
+        typ: type[Persistable],
+        results: Sequence[Any],
+        resolver: ReferenceResolver,
+    ) -> Sequence[_DataRecord]:
+        holds = self.__holds(typ)
+        if (
+            holds is None
+            or not resolver.resolve
+            or not all(isinstance(r, _Row) for r in results)
+        ):
+            return super()._validate_all(typ, results, resolver)
+
+        # Those read together, of one file, are made together: of its fields, so that the rest take their defaults
+        together: dict[tuple[int, str], list[int]] = {}
+        for at, row in enumerate(results):
+            together.setdefault((id(row.data), row.file), []).append(at)
+        record_type = self.record_type(typ)
+        records: list[Any] = [None] * len(results)
+        for (_, file), found in together.items():
+            rows: list[_Row] = [results[at] for at in found]
+            data = rows[0].data.take(pa.array([row.index for row in rows], pa.int64()))
+            data = _present(data, self._file_type(file).field("_data").type)
+            objects = holds.objects(data, resolver.get)
+            for at, row, obj in zip(found, rows, objects, strict=True):
+                records[at] = record_type(**row, _data=obj)
+        return records
+
+    def __plain(self, typ: type[Persistable], row: _Row) -> dict[str, Any]:
+        """A record whose data is left as read, as any other is read: for pydantic to validate"""
+        data_type = pa.struct(self._arrow.arrow_schema(typ))
+        (data,) = python_values(row.data.slice(row.index, 1))
+        data = _drop_absent(
+            data, data_type, self._file_type(row.file).field("_data").type
+        )
+        if holds_tuples(data_type):
+            data = python_value(data, data_type)
+        return {**row, "_data": data}
+
     def _validate(
         self, typ: type[Persistable], result: Any, resolver: ReferenceResolver
     ) -> _DataRecord:
+        if isinstance(result, _Row):
+            result = self.__plain(typ, result)
         if self.record_format is RecordFormat.Parquet:
             return super()._validate(typ, result, resolver)
         return type_adapter(self.record_type(typ)).validate_json(

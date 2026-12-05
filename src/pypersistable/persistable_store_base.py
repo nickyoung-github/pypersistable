@@ -13,6 +13,7 @@ from pydantic import ConfigDict
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import CoreSchema
 
+from .arrow import UnsupportedTypeError
 from .persistable import Persistable
 from .persistable_id import PersistableId
 from .persistable_store import (
@@ -20,7 +21,13 @@ from .persistable_store import (
     PersistableStore,
     WriteConflictError,
 )
-from .reference import COLLECTOR, RESOLVER, ReferenceCollector, ReferenceResolver
+from .reference import (
+    COLLECTOR,
+    RESOLVER,
+    ReferenceCollector,
+    ReferenceResolver,
+    shared,
+)
 from .typed_cache import type_adapter
 
 if TYPE_CHECKING:
@@ -128,6 +135,11 @@ class PersistableStoreBase(PersistableStore):
     @classmethod
     @cache
     def record_type(cls, typ: type[Persistable]) -> type[_DataRecord]:
+        if (path := shared(typ)) is not None:
+            raise UnsupportedTypeError(
+                f"{typ.__qualname__}.{path} is Shared, which only a Reference is persisted as: use Reference[...], of "
+                "a class which is Unique if its objects have no ids"
+            )
         return make_dataclass(
             f"{typ.__qualname__}Record",
             [("_data", typ)],
@@ -163,6 +175,23 @@ class PersistableStoreBase(PersistableStore):
         return type_adapter(self.record_type(typ)).validate_python(
             result, context={RESOLVER: resolver}, by_name=True
         )
+
+    def _referenced(self, obj: Persistable) -> Mapping[str, Any] | None:
+        """If the records of an object's class are made of its objects as they are, not serialised: the objects which
+        this one references, by field and as the field holds them, alone or in tuples and mappings. Else None.
+
+        Its record is then as _serialise would return it, but for its _data, which is the object, and _referenced:
+        the ids of those objects, by field and as the fields hold them"""
+        return None
+
+    def _validate_all(
+        self,
+        typ: type[Persistable],
+        results: Sequence[Any],
+        resolver: ReferenceResolver,
+    ) -> Sequence[_DataRecord]:
+        """Results of _read, validated as records of typ: none of which references another of them"""
+        return [self._validate(typ, result, resolver) for result in results]
 
     def read(
         self,
@@ -234,13 +263,23 @@ class PersistableStoreBase(PersistableStore):
         if missing := references - results.keys():
             raise RuntimeError(f"Failed to load references {missing!r}")
 
-        # Each validated once, after those it references: which it then holds
+        # Each validated once, after those it references, which it then holds: those which may be together, by type
         ret: dict[PersistableId, _DataRecord] = {}
-        for object_id in TopologicalSorter(graph).static_order():
-            typ, result = results[object_id]
-            record = ret[object_id] = self._validate(typ, result, resolver)
-            record._data._set_object_entry_time(record._entry_time)
-            resolver.resolved.setdefault(object_id, record._data)
+        sorter = TopologicalSorter(graph)
+        sorter.prepare()
+        while sorter.is_active():
+            ready = sorter.get_ready()
+            together: dict[type[Persistable], list[PersistableId]] = {}
+            for object_id in ready:
+                together.setdefault(results[object_id][0], []).append(object_id)
+            for typ, of_type in together.items():
+                found = [results[i][1] for i in of_type]
+                records = self._validate_all(typ, found, resolver)
+                for object_id, record in zip(of_type, records, strict=True):
+                    ret[object_id] = record
+                    record._data._set_object_entry_time(record._entry_time)
+                    resolver.resolved.setdefault(object_id, record._data)
+            sorter.done(*ready)
 
         return {i: r for i, r in ret.items() if i in requested}
 
@@ -289,6 +328,20 @@ class PersistableStoreBase(PersistableStore):
         context: dict[str, Any],
         active: bool = True,
     ) -> dict[str, Any]:
+        if (referenced := self._referenced(obj)) is not None:
+            # As it is: what it references is collected as serialising it would, or is of the ids it has
+            collector: ReferenceCollector | None = context.get(COLLECTOR)
+            add = collector.add if collector else (lambda held: held.object_id)
+            return {
+                "_object_id": str(object_id),
+                "_active": active,
+                "_references": (),
+                **metadata,
+                "_data": obj,
+                "_referenced": {
+                    name: _ids(held, add) for name, held in referenced.items()
+                },
+            }
         record = self.record_type(type(obj))(
             _object_id=str(object_id), _data=obj, _active=active, **metadata
         )
@@ -380,8 +433,7 @@ class PersistableStoreBase(PersistableStore):
                 stored._active
                 # Else, e.g. if referenced by an object of an earlier effective time, not found by reads as of it
                 and stored._effective_time <= metadata["_effective_time"]
-                and self.__dump(i, stored._data, metadata, context)["_data"]
-                == records[i]["_data"]
+                and _same(self.__dump(i, stored._data, metadata, context), records[i])
             ):
                 del records[i]
                 versions[i] = stored._entry_time
@@ -506,6 +558,25 @@ def _lost(persisted: Any, read: Any, path: tuple[str, ...] = ()) -> Iterator[str
     elif isinstance(persisted, list) and isinstance(read, list):
         for values in zip(persisted, read, strict=False):
             yield from _lost(*values, path)
+
+
+def _ids(held: Any, of: Callable[[Persistable], PersistableId]) -> Any:
+    """The ids of the objects which a field holds, alone or in tuples and mappings: as it holds them"""
+    if held is None:
+        return None
+    if isinstance(held, tuple):
+        return [_ids(h, of) for h in held]
+    if isinstance(held, Mapping):
+        return {k: _ids(h, of) for k, h in held.items()}
+    return str(of(held))
+
+
+def _same(stored: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """Whether the records of two versions of an object hold the same: one which holds its object, also the ids of
+    what that references, as the objects of those ids may be equal"""
+    return stored["_data"] == record["_data"] and stored.get(
+        "_referenced"
+    ) == record.get("_referenced")
 
 
 def _check_json(record: Mapping[str, Any]):

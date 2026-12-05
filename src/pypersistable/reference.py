@@ -1,4 +1,4 @@
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, TypeVar, get_args, get_origin
 
 from pydantic import GetCoreSchemaHandler
 from pydantic_addons import SHARED
@@ -12,6 +12,7 @@ from pydantic_core.core_schema import (
     wrap_serializer_function_ser_schema,
 )
 
+from .arrow import dataclass_fields, pydantic_fields
 from .persistable import Persistable
 from .persistable_id import PersistableId
 
@@ -133,6 +134,27 @@ class _Reference:
                 serialise, schema=schema, info_arg=True
             ),
         )
+
+
+def shared(hint: Any, within: frozenset[type] = frozenset()) -> str | None:
+    """Where a type hint holds, however deeply, what is Shared but not a Reference: as a path of the fields to it,
+    or None if it does not. That says that an object is not a copy of what holds it, which only a Reference is
+    persisted as"""
+    metadata = ()
+    while get_origin(hint) is Annotated:
+        hint, *extra = get_args(hint)
+        metadata += tuple(extra)
+    if SHARED in metadata and not any(isinstance(m, _Reference) for m in metadata):
+        return ""
+    if isinstance(hint, type) and hint not in within:
+        fields = pydantic_fields(hint) or dataclass_fields(hint) or {}
+        held = ((name, shared(h, within | {hint})) for name, h in fields.items())
+    else:
+        held = ((None, shared(h, within)) for h in get_args(hint) if h is not ...)
+    for name, path in held:
+        if path is not None:
+            return ".".join(filter(None, (name, path)))
+    return None
 
 
 __REFERENCE = _Reference()

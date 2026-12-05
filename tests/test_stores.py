@@ -42,6 +42,7 @@ from pydantic import (
     PrivateAttr,
     ValidationError,
 )
+from pydantic_addons import Shared
 
 from pypersistable import (
     DiscriminatedUnion,
@@ -1271,6 +1272,33 @@ def test_earlier_version_is_checked_on_each_write(make_store, store_kind, redefi
         # Only on a store's first write of the type is it found to be an earlier version
         a.write(earlier)
         assert VersionedLater.read(make_store(), name="a").rating == "none"
+
+
+@dataclass(frozen=True)
+class Curve:
+    points: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class Leg:
+    curve: Shared[Curve] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SharesCurve(Identifiable):
+    name: IdField[str]
+    legs: tuple[Leg, ...] = ()
+
+
+registry.register("SharesCurve", SharesCurve)
+
+
+def test_shared_which_is_not_a_reference_raises(store):
+    # Each holder would persist a copy of it: so what was one object would be read back as several
+    curve = Curve((1.0, 2.0))
+    match = "SharesCurve.legs.curve is Shared, which only a Reference is persisted as"
+    with pytest.raises(UnsupportedTypeError, match=match):
+        SharesCurve(name="a", legs=(Leg(curve), Leg(curve))).write(store)
 
 
 def test_removed_union_member_raises(store, store_kind, redefine):
