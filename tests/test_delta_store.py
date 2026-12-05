@@ -1,6 +1,7 @@
 """Tests of DeltaStore's own behaviour: see test_stores for those of every store"""
 
 import datetime as dt
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -161,8 +162,9 @@ def test_time_is_not_queried(store):
     assert store.exec(select(Timed).where(Timed.c.key == KEY)) == [timed]
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="No way to set the time zone")
 def test_times_without_a_zone_are_of_utc(make_store, tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("No way to set the time zone")
     first = dt.datetime.now(dt.UTC)
     node = Node(name="a")
     node.write(make_store())
