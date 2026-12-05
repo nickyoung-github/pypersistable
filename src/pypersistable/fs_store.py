@@ -306,22 +306,20 @@ class FSStore(PersistableStoreBase):
     def _table(self, typ: type[Persistable], records: list[dict[str, Any]]) -> pa.Table:
         """The records of typ, as _serialise returns them, as Parquet holds them"""
         schema = self._arrow.arrow_schema(self.record_type(typ))
-        if (holds := self.__holds(typ)) is None:
-            return pa.Table.from_pylist(
-                self._arrow.arrow_value(records, pa.list_(pa.struct(schema))),
-                schema=schema,
-            )
 
+        def column(f: pa.Field) -> pa.Array:
+            # A column at a time, each of values of one type: converted as that needs, and not as a record does
+            values = [r[f.name] for r in records]
+            return pa.array(self._arrow.arrow_value(values, pa.list_(f.type)), f.type)
+
+        if (holds := self.__holds(typ)) is None:
+            return pa.table([column(f) for f in schema], schema=schema)
         # Each holds its object, which the class makes the data of: the rest is as of any record
-        rest = pa.schema([f for f in schema if f.name != "_data"])
-        plain = [{name: r[name] for name in rest.names} for r in records]
-        table = pa.Table.from_pylist(
-            self._arrow.arrow_value(plain, pa.list_(pa.struct(rest))), schema=rest
-        )
         data = holds.data(
             [r["_data"] for r in records], [r["_referenced"] for r in records]
         )
-        return table.append_column(schema.field("_data"), data).select(schema.names)
+        columns = [data if f.name == "_data" else column(f) for f in schema]
+        return pa.table(columns, schema=schema)
 
     def __query(
         self,
