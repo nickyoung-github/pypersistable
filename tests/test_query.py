@@ -12,7 +12,8 @@ import pytest
 import sqlalchemy as sa
 from conftest import PARQUET
 from models import registry
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from pypersistable import (
     DiscriminatedUnion,
@@ -21,7 +22,6 @@ from pypersistable import (
     PersistableStoreBase,
     Reference,
     UnsupportedTypeError,
-    ValidatingDataclassMeta,
 )
 from pypersistable.query import FieldColumn, col, columns, select
 
@@ -78,8 +78,10 @@ class QSlots(Identifiable):
     value: int = 5
 
 
-@dataclass(kw_only=True)
-class QValidating(Identifiable, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(kw_only=True, config=ConfigDict(validate_assignment=True))
+class QValidating(Identifiable):
+    """Validated by pydantic when it is made, and its fields set"""
+
     key: IdField[str]
     value: int = 5
 

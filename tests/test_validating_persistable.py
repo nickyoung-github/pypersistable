@@ -1,11 +1,12 @@
-"""Persistable classes whose fields are validated by ValidatingDataclassMeta"""
+"""Persistable classes whose fields are validated when they are made and set: pydantic's dataclasses, of a config
+which validates defaults and assignments"""
 
 import dataclasses
-from dataclasses import dataclass
 
 import pytest
 from models import registry
-from pydantic import ValidationError
+from pydantic import ConfigDict, ValidationError
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from pypersistable import (
     Identifiable,
@@ -13,50 +14,51 @@ from pypersistable import (
     Reference,
     Unique,
     UnknownObjectError,
-    ValidatingDataclassMeta,
 )
 
+VALIDATED = ConfigDict(validate_assignment=True, validate_default=True)
 
-@dataclass(kw_only=True)
-class VLeaf(Identifiable, metaclass=ValidatingDataclassMeta):
+
+@pydantic_dataclass(config=VALIDATED, kw_only=True)
+class VLeaf(Identifiable):
     name: IdField[str]
     value: int = 0
 
 
-@dataclass(kw_only=True)
-class VBranch(Identifiable, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(config=VALIDATED, kw_only=True)
+class VBranch(Identifiable):
     name: IdField[str]
     leaf: Reference[VLeaf]
     leaves: tuple[Reference[VLeaf], ...] = ()
     parent: "Reference[VBranch] | None" = None
 
 
-@dataclass(slots=True, kw_only=True)
-class VSlotsLeaf(Identifiable, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(config=VALIDATED, slots=True, kw_only=True)
+class VSlotsLeaf(Identifiable):
     name: IdField[str]
     value: int = 0
 
 
-@dataclass(slots=True, kw_only=True)
-class VSlotsBranch(Identifiable, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(config=VALIDATED, slots=True, kw_only=True)
+class VSlotsBranch(Identifiable):
     name: IdField[str]
     leaf: Reference[VSlotsLeaf]
     leaves: tuple[Reference[VSlotsLeaf], ...] = ()
     parent: "Reference[VSlotsBranch] | None" = None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class VById(Identifiable, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(config=VALIDATED, frozen=True, slots=True, kw_only=True)
+class VById(Identifiable):
     leaf: IdField[Reference[VSlotsLeaf]]
 
 
-@dataclass(frozen=True, kw_only=True)
-class VUnique(Unique, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(config=VALIDATED, frozen=True, kw_only=True)
+class VUnique(Unique):
     x: int
 
 
-@dataclass(slots=True, kw_only=True)
-class VLocated(Identifiable, metaclass=ValidatingDataclassMeta):
+@pydantic_dataclass(config=VALIDATED, slots=True, kw_only=True)
+class VLocated(Identifiable):
     name: IdField[str]
     leaf: Reference[VSlotsLeaf]
     value: int = dataclasses.field(init=False, default=0)
@@ -118,7 +120,7 @@ def test_reference_id_field(store):
 
 
 def test_post_init_after_references_resolved(store):
-    # Its __post_init__ deferred by Persistable, its assignments validated by ValidatingDataclassMeta
+    # Its __post_init__ deferred by Persistable, its assignments validated by pydantic
     VLocated(name="a", leaf=VSlotsLeaf(name="l", value=2)).write(store)
     assert VLocated.read(store, name="a").value == 2
 
