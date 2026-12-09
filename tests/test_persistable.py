@@ -167,6 +167,21 @@ def test_identifiable_without_id_fields_raises():
             name: str
 
 
+def test_abstract_identifiable_leaves_id_fields_to_its_subclasses():
+    class Base(Identifiable, abstract=True): ...
+
+    @dataclass
+    class WithId(Base):
+        name: IdField[str]
+
+    assert WithId.id_type().__name__ == "WithIdId"
+    with pytest.raises(TypeError, match="does not define any id fields"):
+
+        @dataclass
+        class StillNoIds(Base):
+            name: str
+
+
 def test_id_field_reference_chain():
     assert IdNode("a", parent=IdNode("b")).object_id != IdNode("a").object_id
 
