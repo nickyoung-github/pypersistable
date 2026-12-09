@@ -26,6 +26,7 @@ to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
   - [Parquet](#parquet)
   - [SQL](#sql)
   - [Delta](#delta)
+- [Performance](#performance)
 - [Viewing persistable objects](#viewing-persistable-objects)
   - [Trying it](#trying-it)
   - [The service](#the-service)
@@ -54,7 +55,7 @@ See [DiscriminatedUnion](#discriminatedunion) for another use of root.
 ### `Persistable`
 `Persistable` is the abstract base class for persistable objects. It provides an `object_id`, a `PersistableId`,
 which is the type's registered name and a hash of the object's id fields, e.g. `Dog/3f2a...`.
-Where an object's id fields contain other `Persistable` instances, only their `object_id` contribute to the parent id.
+Where an object's id fields contain other `Persistable` instances, only their `object_id`s contribute to the parent id.
 
 There are two species of `Persistable`:
 
@@ -102,21 +103,22 @@ the type. `Reference` may also be optional or nested in containers, e.g. `tuple[
 A type may reference itself, e.g. `next: "Reference[Node] | None"`, but objects may not form a reference cycle:
 writing one raises a `ValueError`, as it could not be read back.
 
-A `Reference` is a `Shared`, of [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons): which says
-that an object is not a copy of what holds it. A field which is `Shared` but not a `Reference` is not supported, as
-each object holding it would persist a copy of it: persisting one raises an `UnsupportedTypeError`. Use a `Reference`,
-of a class which is `Unique` if its objects have no ids of their own.
+A `Reference` is a kind of `Shared`, from [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons).
+`Shared` marks a field whose object is shared with others, not a copy that belongs to the object holding it. A field
+that is `Shared` but not a `Reference` is not supported, because each object holding it would persist its own copy.
+Persisting one raises an `UnsupportedTypeError`. Use a `Reference` instead. If the objects have no ids of their own,
+make their class `Unique`.
 
 Reading always resolves persisted references, loading them in one read per level of nesting. Each object's record
-holds the ids of the objects it references, so they are loaded before it is validated: its `__post_init__` (or
-`model_post_init`) sees the referenced objects, as when it was first made.
+holds the ids of the objects it references, so they are loaded before the object is validated. Its `__post_init__`
+(or `model_post_init`) therefore sees the referenced objects, just as it did when the object was first made.
 
 ### `DiscriminatedUnion`
 >`DiscriminatedUnion` works on all types, they do not need to be Persistable
 
 Polymorphism in persisted classes tends to work quite badly and should be avoided. Persistable objects
 often also get used in contexts where we need to know a schema, such as web services.
-`fastapi` based services, using pydantic models is a good example.
+`fastapi` based services, using pydantic models, are a good example.
 
 A better approach is to declare the valid types using a python `Union`. pydantic can try and infer the
 actual type on deserialisation but it can be preferable to indicate that explicitly. I got tired of trying to use
@@ -126,8 +128,8 @@ half-baked implementations from Stack Overflow so I wrote `DiscriminatedUnion`, 
   and qualified name - no need for the type registry as the union tells us the type)
 - Reading the type specifier from the deserialisation payload and selecting the appropriate type
 
-It now lives in [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons), which has no dependencies and
-which `pypersistable` re-exports it from, so that other projects serialise it the same way.
+It now lives in [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons), which has no dependencies,
+so that other projects can serialise it the same way. `pypersistable` re-exports it.
 
 ```python
 @dataclass
@@ -150,44 +152,57 @@ Animals = DiscriminatedUnion[TypeRegistry().types_for_root(Path("Animals"))]
 ## Storing persistable objects
 
 `PersistableStore` is the interface of an object store, such as a database. `PersistableStoreBase` implements it
-over records, which its subclasses store and query. Each record holds the object's `_object_id`, its
-`_effective_time` and `_entry_time`, the `_host` and `_user` which wrote it, whether it is `_active` (not deleted),
-its `_references` (the ids of the objects it references) and the object itself, as `_data`. The fields are prefixed
-with `_` so that a store may hold them alongside the object's own fields.
+over records, which its subclasses store and query. Each record holds:
 
-Three stores are provided: `FSStore`, below, `DeltaStore`, an `FSStore` of Delta tables (see [Delta](#delta)), and
-`SQLStore`, in a SQL database (see [SQL](#sql)).
+- `_object_id`: the object's id
+- `_effective_time` and `_entry_time` (see [Bitemporality](#bitemporality))
+- `_host` and `_user`: where it was written, and by whom
+- `_active`: false if the object has been deleted
+- `_references`: the ids of the objects it references
+- `_data`: the object itself
+
+The fields are prefixed with `_` so that a store may hold them alongside the object's own fields.
+
+Three stores are provided:
+
+- `FSStore`, described below, writes files
+- `DeltaStore` is an `FSStore` whose files are Delta tables (see [Delta](#delta))
+- `SQLStore` uses a SQL database (see [SQL](#sql))
 
 `FSStore` writes objects into directories, formed
 from the store's root, the `TypeRegistry` root and registered name.
-Each write creates a new file per type, named by the timestamp of the write, which corresponds to the persisted
-records' `_entry_time`, and a unique suffix, as concurrent writers may share a timestamp. Files are written in an order
-in which objects follow those they reference (with more than one file per type if types reference each other), so a
-write in progress, or one failing part way, leaves no reference to an object not written.
+Each write creates a new file per type. The file is named by the timestamp of the write, which is the `_entry_time`
+of its records, and a unique suffix, because concurrent writers may share a timestamp.
 
-Reading uses `duckdb` to read the stored Parquet/JSON files. Currently only querying by an object's id
-is supported, but this approach also allows for querying by attributes of the object in future.
+Files are written in an order in which objects follow those they reference. So a write in progress, or one that
+fails part way, never leaves a reference to an object that has not been written. If types reference each other, a
+type may get more than one file.
 
-A nightly job to compact the timestamped files into a single file will improve read performance: `store.compact()`
-does so, of each type.
+Reading uses `duckdb` to read the stored Parquet/JSON files. Objects can be read by id from either format. Parquet
+stores can also be queried by the objects' fields (see [Querying](#querying)).
 
-- Every version is kept, so what is read as of an earlier time is as it was
-- Of Parquet, the files of each schema a type has been written with are merged into one of their own, so that a
-  field added since still reads as its default
-- A file of 256 MB or more is left as it is, so that all of a type's are not written again each time
-- The files merged are then deleted. A read which had listed one of them is made again, of the file they were
-  merged into
-- It is for when nothing is being written: a file being written is not whole, so cannot be read, and what is written
-  as files are being merged is not merged until next time
+A nightly job to compact the timestamped files into a single file will improve read performance (see
+[Performance](#performance)). `store.compact()` does so, for each type.
+
+- Every version is kept, so reads as of an earlier time give the same answers as before
+- For Parquet, files are merged separately for each schema the type has been written with. A field added since then
+  still reads as its default
+- A file of 256 MB or more is left as it is, so that all of a type's objects are not written again each time
+- The merged files are then deleted. A read that had already listed one of them is made again, from the file they
+  were merged into
+- Run it when nothing is being written. A file that is still being written cannot be read, and anything written
+  while files are being merged is left until next time
 
 `FSStore` uses [fsspec](https://pypi.org/project/fsspec/), which supports a wide range of file systems.
 
-On S3 (install `pypersistable[s3]`, for [s3fs](https://pypi.org/project/s3fs/)), files are written through fsspec and
-read by duckdb itself, which is several times faster than reading them through fsspec: with the credentials and
-region which are in the environment, e.g. those of `AWS_PROFILE`, as s3fs has. duckdb installs its extensions for S3
-when first used: if it cannot, or the store is of another endpoint, files are read through fsspec, as they are of
-any other file system. Where it cannot download them then, they may be installed before, e.g. as an image is
-built: `duckdb.install_extension("httpfs")` and `duckdb.install_extension("aws")`.
+For S3, install `pypersistable[s3]`, which brings [s3fs](https://pypi.org/project/s3fs/). Files are written through
+fsspec and read by duckdb itself, which is several times faster than reading them through fsspec. duckdb uses the
+credentials and region in the environment, e.g. those of `AWS_PROFILE`, as s3fs does.
+
+duckdb installs its extensions for S3 when they are first used. If it cannot, or the store uses another endpoint,
+files are read through fsspec, as they are on any other file system. Where duckdb cannot download its extensions at
+that point, install them beforehand, e.g. when an image is built: `duckdb.install_extension("httpfs")` and
+`duckdb.install_extension("aws")`.
 
 ### Writing
 
@@ -236,16 +251,18 @@ This would create:
 ```
 
 #### Overwriting
-Each object read or written records the entry time of its persisted version, as `object_entry_time`
-(`None` for an object constructed anew, or by `dataclasses.replace`). `write` checks the objects written, and those
-they reference, against their persisted versions:
+Each object that is read or written records the entry time of its persisted version, as `object_entry_time`. It is
+`None` for an object that was constructed anew or made by `dataclasses.replace`. `write` checks the objects written,
+and those they reference, against their persisted versions:
 
-- Unchanged objects are not written again, unless persisted with a later effective time (e.g. when referenced by an
-  object written with an earlier one), which reads as of the write's effective time would not find
-- An object which is out of date, i.e. persisted since its version (e.g. by someone else), raises a
-  `WriteConflictError`
-- If the store requires it (`require_load_of_existing=True`), an object which is persisted but was not read or written,
-  e.g. one constructed from its id fields, raises a `WriteConflictError`, rather than overwriting the persisted version
+- Unchanged objects are not written again. The exception is an object whose persisted version has a later effective
+  time than the write's, e.g. one referenced by an object that is being backdated. A read as of the write's
+  effective time would not find it, so it is written again
+- An object that is out of date raises a `WriteConflictError`. It is out of date if it has been persisted again,
+  e.g. by someone else, since the version you hold
+- If the store requires it (`require_load_of_existing=True`), an object that is persisted, but that you neither
+  read nor wrote, raises a `WriteConflictError` instead of overwriting the persisted version. An object constructed
+  from its id fields is an example
 
 ```python
 store = FSStore("s3://prod/ObjectStore", require_load_of_existing=True)
@@ -285,10 +302,10 @@ loaded = store.read([best_boy.object_id, blofeld.object_id])
 ```
 
 ### Querying
-`PersistableStore.exec` reads the objects of a type meeting conditions on their fields, given with `select` (in
-`pypersistable.query`: install `pypersistable[sql]`). A class's attribute `c` is a stand-in for it, whose attributes
-are the query columns of its fields. They are SQLAlchemy's, so conditions are written, and combined, with its
-operators:
+`PersistableStore.exec` reads the objects of a type that meet conditions on their fields. Build the query with
+`select`, from `pypersistable.query` (install `pypersistable[sql]`). Each class has an attribute `c`, a stand-in for
+the class whose attributes are query columns, one for each field. The columns are SQLAlchemy's, so conditions are
+written and combined with its operators:
 
 ```python
 from pypersistable.query import col, columns, select
@@ -305,20 +322,23 @@ store.exec(select(Customer).where(lambda c: c.address.country == Country.Krakato
 
 [examples/example-query.py](examples/example-query.py) runs queries of each kind, in a store of each.
 
-The class's fields are as they were: `Customer.name` is not a column, but the field's default, if it has one.
-`columns(Customer)` gives the stand-in too: as is needed for a class with a field named `c` which has a default,
-whose attribute `c` is that, and for a stand-in for several classes.
+The class's own attributes are unchanged: `Customer.name` is not a column, but the field's default, if it has one.
+`columns(Customer)` gives the stand-in too. Use it for a class that has a field named `c` with a default, because
+its attribute `c` is then that default. Use it also to get one stand-in for several classes.
 
-An object is found if its latest version meets the conditions, as do the latest versions of the objects it
-references, as of the `effective_time` and `entry_time` passed to `exec`, as for reads. Deleted objects are not
-found, though deleted objects referenced are followed, as reads resolve them. The objects found are in no order.
+An object is found if its latest version meets the conditions. Conditions on the objects it references are tested
+against their latest versions too. Latest means as of the `effective_time` and `entry_time` passed to `exec`, as for
+reads. Deleted objects are not found, but a reference to a deleted object is still followed, as it is when reading.
+The objects found are in no particular order.
 
-A value compared with a field is to be of the field's type, or what pydantic makes one of, as `"2026-01-02"` is a
-date: else a `TypeError` is raised. It need not meet what constrains the field, such as `Field(ge=0)`.
+A value compared with a field must be of the field's type, or something pydantic converts to it, as it converts
+`"2026-01-02"` to a date. Otherwise a `TypeError` is raised. The value need not meet the field's constraints, such
+as `Field(ge=0)`.
 
-A field may hold an object of any of several classes: a `DiscriminatedUnion`, or a `Reference` to a union. It has
-the fields of them all, and one which only some of them have is null of the others. A field of the same name is
-to be of the same type in each. Objects of several classes are selected likewise, each meeting the conditions:
+A field may hold an object of any of several classes: a `DiscriminatedUnion`, or a `Reference` to a union. Its
+column has the fields of them all. A field that only some of the classes have is null for the others, and a field
+with the same name must have the same type in each class. Objects of several classes can be selected in the same
+way, and each object found meets the conditions:
 
 ```python
 # pet: DiscriminatedUnion[Dog, Cat]
@@ -328,29 +348,33 @@ animal = columns(Dog, Cat)
 store.exec(select(Dog, Cat).where(animal.name == "Rex"))
 ```
 
-To type checkers, the stand-in is the class, and its field is of its type, not a column: they check field names,
-also of the objects held, but take a condition to be a `bool` and know none of a column's methods. `col` casts a
-field or condition to a column, e.g. `col(Customer.c.name).in_(names)` or `~col(Address.c.town == "")`. They also reject
-the fields of an object which may be `None`, e.g. of `Reference[Customer] | None`, and a field which not every
-class of a union has: `typing.cast` it, or disable the check (pyright's `reportOptionalMemberAccess` and
-`reportAttributeAccessIssue`).
+To type checkers, the stand-in is the class itself, and each field has its own type, not a column's. So they check
+field names, including those of nested objects. But they take a condition to be a `bool`, and know none of a
+column's methods. `col` casts a field or a condition to a column, e.g. `col(Customer.c.name).in_(names)` or
+`~col(Address.c.town == "")`.
 
-Queries are supported by `SQLStore` and, for Parquet, `FSStore`, which build the same query: SQLAlchemy generates
-the SQL. Note:
-- A field added since an object was written is null in it, not its default as read
-- Only objects of the type itself are found, or followed by reference: not those of its subclasses. Name each
-  class which may be held, in a union
-- Fields holding collections have no fields to query by, nor do the members of a `DiscriminatedUnion` which are not
-  classes
-- In `SQLStore`, embedded objects are JSON: of their fields, only strings (and string enums), integers, floats and
-  booleans can be compared. In SQLite, a collection is compared as the text of its JSON: so a `dict` is equal only
-  to one with its keys in the same order
+Type checkers also reject the fields of an object that may be `None`, e.g. one held as
+`Reference[Customer] | None`, and a field that not every class of a union has. Use `typing.cast`, or disable the
+check (pyright's `reportOptionalMemberAccess` and `reportAttributeAccessIssue`).
+
+Queries are supported by `SQLStore` and, for Parquet, by `FSStore`. Both build the same query, and SQLAlchemy
+generates the SQL. Note:
+- A query sees a field that was added after an object was written as null, although reading the object gives the
+  field's default
+- Only objects of the type itself are found, or followed by reference, not objects of its subclasses. Name each
+  class that may be held, in a union
+- A field that holds a collection has no fields to query by. Nor does a member of a `DiscriminatedUnion` that is not
+  a class
+- In `SQLStore`, embedded objects are stored as JSON. Of their fields, only strings (and string enums), integers,
+  floats and booleans can be compared
+- In SQLite, a collection is compared as the text of its JSON, so a `dict` is equal only to one with its keys in the
+  same order
 
 ### Deleting
-`Persistable.del_` (or `PersistableStore.delete`) marks objects deleted, as of an optional `effective_time`, by writing
-a new version of their persisted data with `_active=False`. Reads no longer find them, but their data is kept: reads
-as of earlier times still do, and references to them still resolve. Writing a deleted object again restores it,
-as does writing an object which references it.
+`Persistable.del_` (or `PersistableStore.delete`) marks objects as deleted, as of an optional `effective_time`. It
+writes a new version of their persisted data with `_active=False`. Reads no longer find them, but their data is
+kept. Reads as of earlier times still find them, and references to them still resolve. Writing a deleted object
+again restores it, as does writing an object that references it.
 
 ```python
 best_boy.del_(store)
@@ -360,7 +384,8 @@ best_boy.write(store)  # Restored
 Dog.delete(store, name="Cerberus")
 ```
 
-Deleting is checked for conflicts as writing is, and objects not persisted, or already deleted, are ignored.
+Deleting is checked for conflicts in the same way as writing. Objects that are not persisted, or are already
+deleted, are ignored.
 
 ### Bitemporality
 Each record has an `_effective_time`, when it takes effect, and an `_entry_time`, when it was written. Pass
@@ -379,7 +404,7 @@ An object read as of an earlier `entry_time` is out of date if it has since been
 raises a `WriteConflictError` (see [Overwriting](#overwriting)).
 
 An object can also specify an `effective_time` while being written. This allows you to update an object as of a given
-time but still allow you to see what would have been observed at the original time of writing, for example, if you
+time but still allows you to see what would have been observed at the original time of writing, for example, if you
 wish to back-date a change to an order.
 
 ### `UnionStore`
@@ -521,37 +546,46 @@ Note:
 - `state()` raises if the events do not add up to a valid state, e.g. a state with a required key and no events
 
 ### Schema evolution
-Fields may be added to a type, with defaults, which apply when reading objects written before they were added.
-Changing a field's type is not supported, nor is removing (or renaming) a field: writing a type which lacks a field
-its persisted objects hold raises an `IncompatibleSchemaError`, unless none of the type are persisted.
+Fields may be added to a type if they have defaults. The defaults apply when reading objects written before the
+fields were added. Changing a field's type is not supported, nor is removing (or renaming) a field. Writing a type
+that lacks a field which its persisted objects hold raises an `IncompatibleSchemaError`, unless no objects of the
+type are persisted.
 
-A type of a schema written before, e.g. in a process yet to be upgraded, is an earlier version of the type, not one
-with fields removed. It reads objects written by a later version without the fields it lacks (for Parquet, with a
-warning; a type which forbids extra fields, pydantic's `extra="forbid"`, raises its `ValidationError` otherwise). It
-may write, but not over a version holding fields it lacks, which would be lost: that raises an
-`IncompatibleSchemaError` too.
+A process that has not been upgraded yet may still have an older definition of a type. If that definition matches a
+schema the type was written with before, it is treated as an earlier version of the type, not as one with fields
+removed:
 
-`FSStore` checks this on its first write of a type, unless the type's JSON schema is the latest recorded for it
-(in a `.jsonschema` file, named like the data files, in the type's directory) or one recorded earlier. It reads, with
-the type, the latest object written under each recorded schema (and any written before the first), and for Parquet
-compares the type's schema with that of each persisted file. It raises an `IncompatibleSchemaError` if any is
-incompatible, else records the new schema.
+- It reads objects written by a later version, without the fields it lacks. For Parquet it warns. For JSON, a type
+  that forbids extra fields (pydantic's `extra="forbid"`) raises its `ValidationError`
+- It may write, but not over a version that holds fields it lacks, as they would be lost. That raises an
+  `IncompatibleSchemaError` too
 
-As it reads one object per schema, it may miss incompatibilities in fields which happen to be empty (e.g. `None`) in
-that object: for JSON, which has no schema to compare, also a removed field. Validation of JSON is lax, so some type
-changes, e.g. from `int` to `float`, are compatible.
+`FSStore` makes these checks on its first write of a type. It records each schema a type is written with as a
+`.jsonschema` file, named like the data files, in the type's directory. If the type's JSON schema is the latest one
+recorded, or one recorded earlier, there is nothing to check. Otherwise the store:
 
-Whether a version written over holds fields its type lacks is known, for Parquet, from its file, on every write. For
-JSON, as for `SQLStore`, only a type found to be an earlier version on a store's first write of it is checked: so
-not by a store which first wrote it before the later version did.
+- Reads, with the type, the latest object written under each recorded schema, and the latest written before any
+  schema was recorded
+- For Parquet, compares the type's schema with that of each persisted file
+- Raises an `IncompatibleSchemaError` if any of these is incompatible, and otherwise records the new schema
 
-Reading objects with a type whose field types have changed, before any write has checked it, raises too: for
-Parquet an `IncompatibleSchemaError`, naming the changed fields of the file, and for JSON pydantic's
+As the check reads one object per schema, it may miss an incompatibility in a field that happens to be empty (e.g.
+`None`) in that object. For JSON, which has no file schema to compare, it may also miss a removed field. Validation
+of JSON is lax, so some type changes, e.g. from `int` to `float`, are compatible.
+
+An earlier version of a type must not write over a version that holds fields it lacks. For Parquet, this is checked
+on every write, from the file that holds the version. For JSON and `SQLStore`, it is checked only if the type was
+found to be an earlier version on the store's first write of it. So a store that first wrote the type before the
+later version did will not catch it.
+
+Reading objects with a type whose field types have changed, before any write has checked it, raises too. For
+Parquet it is an `IncompatibleSchemaError` that names the changed fields of the file. For JSON it is pydantic's
 `ValidationError`.
 
 ### JSON
 Records are written as a JSON array. `bytes` are base64-encoded. JSON has no NaN or infinities, so writing a `float`
-holding one raises a `ValueError`, as does a `dict` with composite keys, e.g. tuples, which JSON keys cannot represent.
+that holds one raises a `ValueError`. So does writing a `dict` with composite keys, e.g. tuples, which JSON keys
+cannot represent.
 
 ### Parquet
 >`ArrowConverter` (in `pypersistable.arrow`) can be used standalone: it does not depend on `Persistable` behaviour
@@ -564,14 +598,14 @@ The Parquet schema is generated from the type hints, with:
   Use pydantic's `NaiveDatetime` for a timestamp without a time zone (or `AwareDatetime` to validate as aware)
 - `time`s as `time64`, which has no time zone: writing a time zone aware value raises a `ValueError`
 - `Decimal`s as `decimal128`, with the precision and scale from pydantic's `max_digits`/`decimal_places`
-  if given, else (38, 18). `max_digits` without `decimal_places` raises `UnsupportedTypeError`, as of no fixed scale
+  if given, else (38, 18). `max_digits` without `decimal_places` raises `UnsupportedTypeError`, as it has no fixed scale
 - `Enum` and `Literal` stored as their values, which must be of one type
-- `list`, `set`, `frozenset` and `tuple[T, ...]` as lists, whose items must be of one type: those of a set in
-  ascending order
-- A `tuple` of given items, e.g. `tuple[int, str]`, as a struct of a field for each, named by its position: so they
-  may differ in type
-- `dict`, and pydantic-addons' `frozendict`, as maps, in ascending order of key, whose keys must be scalar:
-  composite ones, e.g. tuples, raise `UnsupportedTypeError`
+- `list`, `set`, `frozenset` and `tuple[T, ...]` as lists, whose items must be of one type. The items of a set are
+  stored in ascending order
+- A `tuple` with a fixed number of items, e.g. `tuple[int, str]`, as a struct with a field for each item, named by
+  its position. Its items may therefore differ in type
+- `dict`, and pydantic-addons' `frozendict`, as maps, in ascending order of key. Keys must be scalar: composite
+  ones, e.g. tuples, raise `UnsupportedTypeError`
 - A `TypedDict` as a struct with a field for each key, like a dataclass. A key that is left out is stored as
   null, so it is read back as `None`
 - `UUID` as strings
@@ -581,8 +615,8 @@ The Parquet schema is generated from the type hints, with:
 Parquet has no union type: other than `T | None`, unions must be a `Reference` (of `Persistable`) or a
 `DiscriminatedUnion`. Unsupported types raise `UnsupportedTypeError`.
 
-These are the Arrow types of [dataclass-native](https://github.com/nickyoung-github/dataclass-native), where it has
-the type too, but for an `Enum` (which it stores by name), a `UUID` (as 16 bytes) and a `Decimal` (of 18 digits).
+Where [dataclass-native](https://github.com/nickyoung-github/dataclass-native) has the same type, it uses the same
+Arrow type, with three exceptions: it stores an `Enum` by name, a `UUID` as 16 bytes and a `Decimal` with 18 digits.
 
 #### Custom types
 - `add_type(typ, arrow_type, to_arrow=None)`: store `typ` (and its subclasses) as `arrow_type`, with `to_arrow`
@@ -592,8 +626,8 @@ the type too, but for an `Enum` (which it stores by name), a `UUID` (as 16 bytes
 - `add_handler(handler)`: `handler(converter, hint, metadata)` returns the Arrow type for the type hints (and their
   `Annotated` metadata) it handles, else `None`
 
-Those added most recently take precedence. `persistable_arrow_converter()` returns one with the handling for
-`Reference` and `DiscriminatedUnion`, to extend and pass to `FSStore`:
+Those added most recently take precedence. `persistable_arrow_converter()` returns a converter that already handles
+`Reference` and `DiscriminatedUnion`. Extend it and pass it to `FSStore`:
 
 ```python
 from ipaddress import IPv4Address
@@ -609,19 +643,23 @@ store = FSStore("file:///users/hades/ObjectStore", arrow_converter=converter)
 Note this covers the Parquet schema only: pydantic must also be able to validate and serialise the type.
 
 #### Classes which hold their own objects in Arrow
-A class may hold its own objects as Arrow tables, and make them of those: by having the methods of
-[pydantic-addons](https://github.com/nickyoung-github/pydantic-addons)' `HeldInArrow`, as the `@native` classes of
-[dataclass-native](https://github.com/nickyoung-github/dataclass-native) do (`pypersistable[native]` installs it).
-`FSStore`, of Parquet, and `DeltaStore` then ask the class for the data of its records, and for its objects, in
-place of pydantic: converting between how it holds each column and how that is stored, which is as above.
+A class may convert its own objects to Arrow tables, and make them from those tables, by having the methods of
+[pydantic-addons](https://github.com/nickyoung-github/pydantic-addons)' `HeldInArrow`. The `@native` classes of
+[dataclass-native](https://github.com/nickyoung-github/dataclass-native) have them (`pypersistable[native]`
+installs it). For such a class, `FSStore` (for Parquet) and `DeltaStore` ask the class itself for the data of its
+records, and for its objects, instead of using pydantic. The store converts between how the class holds each column
+and how the column is stored, which is as described above. This is faster (see [Performance](#performance)).
 
-- Nothing is to be set: a class which has the methods is stored by them, and any other by pydantic. What is stored
-  is the same, so either reads what the other wrote, and queries are as of any class
-- Its objects are not validated by pydantic when read
-- A class is stored by pydantic, as any other, if it holds a `Reference` to any of several classes, or one within
-  an embedded class or other than alone, optional, or in a `tuple[T, ...]` or the values of a `Mapping` or a
-  `frozendict`: or if a column is held in a way which is not understood
-- The JSON format and `SQLStore` store every class by pydantic
+- There is nothing to set. A class that has the methods is stored with them, and any other class with pydantic
+- What is stored is the same either way, so each can read what the other wrote, and queries work as for any class
+- Its objects are not validated by pydantic when they are read
+- Some classes that have the methods are still stored with pydantic:
+  - One that holds a `Reference` to any of several classes
+  - One that holds a `Reference` inside an embedded class
+  - One that holds a `Reference` in any form other than alone, optional, in a `tuple[T, ...]`, or as the values of a
+    `Mapping` or a `frozendict`
+  - One with a column held in a way that the store does not understand
+- The JSON format and `SQLStore` store every class with pydantic
 
 ### SQL
 `SQLStore` (in `pypersistable.sql_store`: install `pypersistable[sql]`) stores objects in a SQL database, using
@@ -637,26 +675,33 @@ store = SQLStore(
 )
 ```
 
-- Each type has a table, named by its registered name (shortened, with a hash, if too long for the database),
-  created on its first write. Its columns are the record fields (its primary key `_object_id` and `_entry_time`), a
-  column per field of the type, and `_nulls`, the fields which are `None`
-- Column types are from the fields' Arrow types, as for Parquet (also taking an `arrow_converter`), with nested
-  values (structs, collections and `DiscriminatedUnion`) as JSON (JSONB in PostgreSQL). Fields of types with no
-  Arrow type, e.g. unions other than `T | None`, are JSON too: giving one an
-  Arrow type later (e.g. with `add_type`) changes its column's type, which is incompatible
-- Records are read as JSON, so, as for JSON, writing a `float` holding NaN or an infinity, or a `dict` with composite
-  keys, raises a `ValueError`
-- Writes are atomic: each is one transaction. A `_latest_versions` table holds each object's latest version, set by
-  compare-and-set, so that a write conflicting with a concurrent one raises `WriteConflictError` and writes nothing.
-  So does one begun before a concurrent write of its objects, even if forcing an overwrite, as its entry time is
-  earlier. Entry times are from writers' clocks, so keep them synchronised
+- Each type has a table, created on its first write. It is named by the type's registered name, shortened with a
+  hash if the name is too long for the database
+- The table's columns are the record fields, a column for each field of the type, and `_nulls`, which lists the
+  fields that are `None`. Its primary key is `_object_id` and `_entry_time`
+- Column types come from the fields' Arrow types, as for Parquet, and `SQLStore` also takes an `arrow_converter`.
+  Nested values (structs, collections and `DiscriminatedUnion`) are stored as JSON (JSONB in PostgreSQL)
+- A field whose type has no Arrow type, e.g. a union other than `T | None`, is stored as JSON too. Giving it an
+  Arrow type later (e.g. with `add_type`) changes its column's type, which is an incompatible change
+- Records are read as JSON. So, as for the JSON format, writing a `float` that holds NaN or an infinity, or a `dict`
+  with composite keys, raises a `ValueError`
+- Writes are atomic: each is one transaction
+- A `_latest_versions` table holds each object's latest version, and is updated by compare-and-set. So a write that
+  conflicts with a concurrent one raises `WriteConflictError` and writes nothing
+- A write that began before a concurrent write of the same objects raises it too, even when forcing an overwrite,
+  because its entry time is earlier. Entry times come from the writers' clocks, so keep them synchronised
 
-On its first write of a type, unless the type's JSON schema is the latest recorded for it (in a `_schemas` table) or
-one recorded earlier, it compares the column types with the table's, raising an `IncompatibleSchemaError` if any
-has changed, or if the table has a column for a field the type lacks, reads its latest object with the type, adds
-columns for added fields and records the schema. Rows written before a field was added hold NULL, which, other than
-for the fields in `_nulls`, reads as the field's default. Changes within JSON columns are checked only by reading the
-latest object.
+`SQLStore` checks a type's schema on its first write of it, as `FSStore` does (see
+[Schema evolution](#schema-evolution)). Schemas are recorded in a `_schemas` table. If the type's JSON schema is
+the latest one recorded, or one recorded earlier, there is nothing to check. Otherwise the store:
+
+- Compares the column types with the table's, and raises an `IncompatibleSchemaError` if any has changed, or if
+  the table has a column for a field the type lacks
+- Reads the type's latest object with the type
+- Adds columns for the added fields and records the schema
+
+Rows written before a field was added hold NULL in its column. NULL reads as the field's default, unless the field
+is listed in the row's `_nulls`. Changes within JSON columns are checked only by reading the latest object.
 
 ### Delta
 `DeltaStore` (in `pypersistable.delta_store`: install `pypersistable[delta]`) is an `FSStore` of Parquet whose files are
@@ -670,31 +715,118 @@ store = DeltaStore("file:///users/hades/ObjectStore")
 store.compact()  # e.g. nightly
 ```
 
-- Each type has a table for each schema it has been written with, in the type's directory, named by a hash of the
-  schema, which is recorded beside it in an `.arrowschema` file. So a type whose schema has changed is written to a new
-  table, and objects written before a field was added, being of a table without it, read as its default, however
-  their files have since been merged. Schema changes are checked as `FSStore` checks them
-- `compact()` merges the files of each table into one, which is faster to read. `vacuum()` deletes those merged, once
-  older than `retention_hours`: by default Delta's, a week, as they may still be being read
-- Delta has no type for a `time` or a `timedelta`, which are stored as their microseconds: querying by one raises an
-  `UnsupportedTypeError`
-- A write is a commit to the table of each type written, in the order in which `FSStore` writes files: atomic for each
-  type, not for several. Before each commit, the latest versions of its objects are checked, across the type's tables,
-  and the commit is refused, and they are checked again, if its table has changed since. So a write conflicting with a
-  concurrent one raises `WriteConflictError`, as does one begun before a concurrent write of its objects, even if
-  forcing an overwrite, as its entry time is earlier. Entry times are from writers' clocks, so keep them synchronised
-- Not detected: concurrent writes of an object by writers whose versions of its type differ, as each commits to its
-  own schema's table. The later entry time is then the latest version
-- `storage_options` are passed to delta-rs, e.g. the credentials of an object store: it does not use fsspec, so each
-  needs them. On S3, delta-rs takes those of the environment too, but not the region of a profile: set `AWS_REGION`
-- On S3, concurrent writers need nothing else set up, e.g. a table of locks: delta-rs 1.7 commits only if no other
-  writer has since it read the table, which was tested with six processes
-- Tables are read as they are written here: their files are taken from the Delta log and read as `FSStore` reads its
-  own. One changed by another writer to use features of Delta which change how files are read, e.g. deletion vectors
-  or column mapping, would not be read correctly
-- A table may be registered with another engine, and written to by it, if it uses no such feature: tested with
-  Databricks, as an external table of Unity Catalog, whose `OPTIMIZE`, `DELETE` and `UPDATE` left tables which
-  are read and written to here as before. It writes times without their zone, which are read as of UTC
+- Each type has a table for each schema it has been written with. The tables are in the type's directory, each
+  named by a hash of its schema, which is recorded beside it in an `.arrowschema` file
+- So a type whose schema has changed is written to a new table. Objects written before a field was added stay in a
+  table without that field, and read as its default, however their files have since been merged
+- Schema changes are checked as `FSStore` checks them
+- `compact()` merges the files of each table into one, which is faster to read. `vacuum()` deletes the files that
+  were merged, once they are older than `retention_hours`. The default is Delta's own, a week, because the files
+  may still be being read
+- Delta has no type for a `time` or a `timedelta`. They are stored as their microseconds, and querying by one raises
+  an `UnsupportedTypeError`
+- A write makes one commit to the table of each type written, in the order in which `FSStore` writes files. It is
+  atomic for each type, but not across several types
+- Before each commit, the latest versions of its objects are checked across the type's tables. If the table has
+  changed since that check, the commit is refused and the check is made again
+- So a write that conflicts with a concurrent one raises `WriteConflictError`. So does a write that began before a
+  concurrent write of the same objects, even when forcing an overwrite, because its entry time is earlier. Entry
+  times come from the writers' clocks, so keep them synchronised
+- One conflict is not detected: concurrent writes of an object by writers that have different versions of its
+  type, because each commits to its own schema's table. The write with the later entry time is then the latest
+  version
+- `storage_options` are passed to delta-rs, e.g. the credentials of an object store. delta-rs does not use fsspec,
+  so each of the two needs the credentials. On S3, delta-rs also takes credentials from the environment, but it
+  does not take the region from a profile, so set `AWS_REGION`
+- On S3, concurrent writers need nothing else to be set up, such as a table of locks. delta-rs 1.7 commits only if
+  no other writer has committed since it read the table. This was tested with six processes
+- Tables are read on the assumption that `DeltaStore` wrote them. Their files are taken from the Delta log and read
+  as `FSStore` reads its own. A table that another writer has changed to use features of Delta which change how
+  files are read, e.g. deletion vectors or column mapping, would not be read correctly
+- A table may be registered with another engine, and written to by it, as long as it uses no such feature. This was
+  tested with Databricks, as an external table of Unity Catalog. Its `OPTIMIZE`, `DELETE` and `UPDATE` left tables
+  that were read and written to here as before. Databricks writes times without their zone, and they are read as
+  UTC
+
+## Performance
+
+The table shows `FSStore` writing and reading 2,000 trades, each of which refers to one of 50 parties. A trade has
+seven fields: an id, a reference to its party, an enum, a float, an int, a date and an optional string. Four things
+are measured:
+
+- **Plain dataclasses**, which a store reads and writes with pydantic
+- **pydantic models** (`BaseModel`) with the same fields
+- **[`@native`][native] classes** of dataclass-native with the same fields,
+  built for C++. For Parquet, the store asks these classes for their own Arrow tables (see
+  [Classes which hold their own objects in Arrow](#classes-which-hold-their-own-objects-in-arrow))
+- **dataclass-native raw, without pypersistable**. The same objects are written to Parquet files, or to a file of
+  JSON lines, and read back. Nothing works out object ids, keeps versions, checks for conflicts or answers queries,
+  so this shows what a store adds
+
+Each time is the least of several runs, in milliseconds, with pypersistable 2.1, Python 3.13, duckdb 2.0 and
+pyarrow 26 on an Apple M1. The stores that are read hold one file for each type, as they do after `compact()`.
+
+- **S3**: the bucket and the laptop were both in London, where a small request to S3 takes about 30 ms
+- **OneDrive**: a personal OneDrive, reached through Microsoft Graph with the
+  [msgraphfs](https://pypi.org/project/msgraphfs/) driver for fsspec. A request takes 300 to 400 ms. These times
+  are the least of two runs
+
+| Milliseconds to | JSON, local | Parquet, local | JSON, S3 | Parquet, S3 | JSON, OneDrive | Parquet, OneDrive |
+|---|---:|---:|---:|---:|---:|---:|
+| **Plain dataclasses** | | | | | | |
+| Write 2,000 new trades and their parties | 45 | 37 | 1,318 | 620 | 15,439 | 37,467 |
+| Write them again, unchanged | 75 | 46 | 204 | 170 | 12,067 | 34,211 |
+| Read the 2,000 trades by id | 26 | 26 | 164 | 150 | 8,910 | 34,190 |
+| Read one trade by id | 7 | 5 | 137 | 112 | 8,379 | 32,509 |
+| Query for 50 of the trades by a field | | 11 | | 259 | | 49,007 |
+| **pydantic models** | | | | | | |
+| Write 2,000 new trades and their parties | 46 | 40 | 1,338 | 619 | 14,379 | 38,462 |
+| Write them again, unchanged | 82 | 50 | 203 | 175 | 9,155 | 32,420 |
+| Read the 2,000 trades by id | 27 | 26 | 139 | 148 | 8,916 | 30,852 |
+| Read one trade by id | 6 | 5 | 121 | 120 | 9,271 | 31,101 |
+| Query for 50 of the trades by a field | | 11 | | 254 | | 52,153 |
+| **[`@native`][native] classes** | | | | | | |
+| Write 2,000 new trades and their parties | 44 | 32 | 1,346 | 608 | 15,051 | 35,446 |
+| Write them again, unchanged | 84 | 37 | 209 | 169 | 9,075 | 34,968 |
+| Read the 2,000 trades by id | 26 | 21 | 142 | 157 | 9,096 | 32,167 |
+| Read one trade by id | 7 | 5 | 122 | 142 | 8,368 | 37,016 |
+| Query for 50 of the trades by a field | | 10 | | 257 | | 61,144 |
+| **dataclass-native raw, without pypersistable** | | | | | | |
+| Write the 2,000 trades and their parties | 4 | 1 | 240 | 162 | 2,312 | 5,895 |
+| Read them back | 5 | 1 | 122 | 483 | 833 | 9,884 |
+
+What the numbers say:
+
+- On a local disk, storage is a small part of the time. dataclass-native raw writes the trades to Parquet in
+  about 1 ms. The rest of a store's 30 to 50 ms goes on working out ids, checking versions, validating with pydantic
+  and converting to and from Arrow
+- pydantic models take much the same time as plain dataclasses, as a store reads and writes both with pydantic
+- In Parquet, `@native` classes are written, and read in bulk, 15 to 20% faster than plain dataclasses. In JSON they
+  are stored with pydantic like any other class, so nothing is gained
+- On S3, almost all of the time is the network's. Every read or write makes a handful of requests, whatever its
+  size, so reading one trade takes nearly as long as reading 2,000. A write also uploads its files, and the JSON
+  file of the trades is 1.5 MB where the Parquet file is 0.3 MB, which is why JSON takes twice as long to write.
+  The differences between the kinds of class on S3 are within the noise
+- dataclass-native raw is slower than the store to read Parquet from S3. There, pyarrow read the files through
+  fsspec, where a store has duckdb read S3 itself
+- On OneDrive, nothing takes less than 8 seconds, and reading one trade from Parquet takes over 30. Parquet is
+  slower than JSON there, the reverse of S3, because duckdb reads a Parquet file in parts and each part costs
+  several requests
+
+Two more things were measured separately, and matter more than the choice of format:
+
+- **The number of files.** Each write adds a file for each type, and reads slow down as files build up. After 300
+  separate writes to a local Parquet store, reading one trade took 44 ms. After `compact()` it took 5 ms. On S3,
+  after 40 writes, it took 265 ms before and 130 ms after
+- **How the files are reached.** duckdb reads local files and S3 itself. It reads any other file system through
+  fsspec, and then asks about each file many times, which is slow wherever a request is slow. Reading 8 small
+  Parquet files from S3 took 62 ms with duckdb's own reader and about a second through fsspec. On OneDrive, through
+  Microsoft Graph, the same read made 168 requests and took 18 seconds. We have only so far been able to test a
+  personal OneDrive, and not SharePoint or OneDrive for work or school. Based on the timings so far, it does not
+  look like a good candidate for hosting an object store
+
+Dataclasses, pydantic models and dataclass-native classes have very similar performance profiles when persisting,
+which is completely expected. Which to use is very much down to user preference.
 
 ## Viewing persistable objects
 
@@ -769,3 +901,5 @@ Any other viewer asks the service, which has a request for each method:
 
 An object id is a parameter, not part of the path, because it contains a `/`. The times of an `as_of` are the
 parameters `effective_time` and `entry_time`.
+
+[native]: https://pypi.org/project/dataclass-native/
