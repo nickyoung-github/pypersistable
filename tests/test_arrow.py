@@ -2,7 +2,16 @@ import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
 from ipaddress import IPv4Address
-from typing import Annotated, Any, Literal, NamedTuple, TypeVar
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    NamedTuple,
+    NotRequired,
+    Required,
+    TypedDict,
+    TypeVar,
+)
 
 import pyarrow as pa
 import pytest
@@ -174,6 +183,27 @@ def test_tuple_of_given_items_is_a_struct():
     # A struct of a class is not a tuple's: nor are its fields which are absent made null
     of_class = pa.struct([("x", pa.int64()), ("pair", pair)])
     assert python_value({"pair": {"0": 1, "1": "x"}}, of_class) == {"pair": (1, "x")}
+
+
+def test_typed_dict_is_a_struct():
+    class Terms(TypedDict, total=False):
+        price: Required[float]
+        settles: dt.date
+
+    class Deal(TypedDict):
+        terms: Terms
+        references: NotRequired[dict[str, str]]
+
+    converter = ArrowConverter()
+    terms = pa.struct([("price", pa.float64()), ("settles", pa.date32())])
+    assert converter.arrow_schema(Deal) == pa.schema(
+        [("terms", terms), ("references", pa.map_(pa.string(), pa.string(), True))]
+    )
+    # A key not given is null
+    arrow_type = converter.arrow_type(Deal)
+    value = converter.arrow_value({"terms": {"price": 98.5}}, arrow_type)
+    assert value == {"terms": {"price": 98.5, "settles": None}, "references": None}
+    assert pa.array([value], arrow_type).to_pylist() == [value]
 
 
 def test_sets_and_dict_keys_are_in_ascending_order():

@@ -1,6 +1,7 @@
 """Arrow types for python type hints, e.g. for writing Parquet. Standalone: depends only on pyarrow and pydantic.
 
-ArrowConverter handles python's scalar, container, Enum, Literal and Optional types, dataclasses and pydantic models.
+ArrowConverter handles python's scalar, container, Enum, Literal and Optional types, dataclasses, pydantic models and
+TypedDicts.
 Where dataclass-native has a type too, it is as its ARROW_FORMAT.md has it, but for an Enum, a UUID and the digits of
 a Decimal: a tuple of given items is a struct of a field for each, named by its position, and a set and a dict's keys
 are in ascending order.
@@ -20,7 +21,19 @@ from decimal import Decimal
 from enum import Enum
 from itertools import pairwise
 from types import NoneType, UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    NotRequired,
+    ReadOnly,
+    Required,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+    is_typeddict,
+)
 from uuid import UUID
 
 import pyarrow as pa
@@ -60,10 +73,27 @@ def pydantic_fields(typ: type) -> Mapping[str, Any] | None:
     }
 
 
+def typed_dict_fields(typ: type) -> Mapping[str, Any] | None:
+    if not is_typeddict(typ):
+        return None
+
+    # Strip Required/NotRequired/ReadOnly: they do not change how a key is stored. A missing key is stored as null
+    return {
+        name: get_args(hint)[0]
+        if get_origin(hint) in (Required, NotRequired, ReadOnly)
+        else hint
+        for name, hint in get_type_hints(typ, include_extras=True).items()
+    }
+
+
 class ArrowConverter:
     def __init__(self):
         self.__handlers: list[TypeHandler] = []
-        self.__structs: list[StructFields] = [pydantic_fields, dataclass_fields]
+        self.__structs: list[StructFields] = [
+            pydantic_fields,
+            dataclass_fields,
+            typed_dict_fields,
+        ]
         # Checked in order, so subclasses precede their bases. A plain datetime is stored as UTC, keeping the instant:
         # it must be aware (see arrow_value). Use pydantic's NaiveDatetime for no time zone
         self.__types: dict[type, tuple[pa.DataType, Callable[[Any], Any] | None]] = {  # pyright: ignore[reportAttributeAccessIssue]
