@@ -13,6 +13,7 @@ from .persistable_store import (
 from .persistable_store_base import ObjectRecord, PersistableStoreBase
 from .reference import Reference
 from .type_registry import RegistrationError, TypeRegistry, UnregisteredTypeError
+from .union_store import UnionStore
 
 __all__ = (
     "ArrowConverter",
@@ -29,6 +30,7 @@ __all__ = (
     "Reference",
     "RegistrationError",
     "TypeRegistry",
+    "UnionStore",
     "Unique",
     "UnknownObjectError",
     "UnregisteredTypeError",

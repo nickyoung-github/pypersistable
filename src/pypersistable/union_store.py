@@ -1,0 +1,68 @@
+import datetime as dt
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
+from .persistable import Persistable
+from .persistable_id import PersistableId
+from .persistable_store import PersistableStore
+
+if TYPE_CHECKING:
+    from .query import Select
+
+
+class UnionStore(PersistableStore):
+    """Several stores read as if they were one, e.g. our own store in front of a shared one we cannot change.
+
+    Writes and deletes go to the first store only (the front). When several stores hold the same object, reads return
+    the copy nearest the front.
+    """
+
+    def __init__(self, *layers: PersistableStore):
+        if not layers:
+            raise ValueError("A UnionStore is of at least one store")
+        self.layers = layers
+
+    def __repr__(self) -> str:
+        return f"UnionStore({', '.join(map(repr, self.layers))})"
+
+    def read(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> dict[PersistableId, Persistable]:
+        found: dict[PersistableId, Persistable] = {}
+        wanted = set(object_ids)
+        for layer in self.layers:
+            if wanted:
+                found |= layer.read(wanted, effective_time, entry_time)
+                wanted -= found.keys()
+        return found
+
+    def write(
+        self,
+        objects: Iterable[Persistable],
+        effective_time: dt.datetime = dt.datetime.max,
+        force_overwrite: bool = False,
+    ):
+        self.layers[0].write(objects, effective_time, force_overwrite)
+
+    def delete(
+        self,
+        objects: Iterable[Persistable],
+        effective_time: dt.datetime = dt.datetime.max,
+        force_overwrite: bool = False,
+    ):
+        self.layers[0].delete(objects, effective_time, force_overwrite)
+
+    def exec[T: Persistable](
+        self,
+        statement: "Select[T]",
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> list[T]:
+        found: dict[PersistableId, T] = {}
+        for layer in self.layers:
+            for obj in layer.exec(statement, effective_time, entry_time):
+                found.setdefault(obj.object_id, obj)
+        return list(found.values())

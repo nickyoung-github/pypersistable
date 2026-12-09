@@ -23,7 +23,12 @@ from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.sql import operators, visitors
 from sqlalchemy.types import NullType
 
-from .arrow import ArrowConverter, dataclass_fields, pydantic_fields
+from .arrow import (
+    ArrowConverter,
+    dataclass_fields,
+    pydantic_fields,
+    typed_dict_fields,
+)
 from .persistable import Persistable
 from .reference import _Reference
 from .typed_cache import type_adapter
@@ -34,7 +39,7 @@ def _hints(typ: Any) -> Mapping[str, Any]:
     """The type hints of the fields of a struct-like type: none if it is not one"""
     if not isinstance(typ, type):
         return {}
-    return dataclass_fields(typ) or pydantic_fields(typ) or {}
+    return dataclass_fields(typ) or pydantic_fields(typ) or typed_dict_fields(typ) or {}
 
 
 class Member(str):

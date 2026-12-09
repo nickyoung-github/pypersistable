@@ -233,9 +233,12 @@ def _check_id_type(cls: type[Persistable]):
 
 
 class Identifiable(Persistable):
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, abstract: bool = False, **kwargs):
+        """abstract: pass True for a base class that declares no id fields itself and leaves them to its
+        subclasses, e.g. class Base(Identifiable, abstract=True)"""
         super().__init_subclass__(**kwargs)
-        _check_id_type(cls)
+        if not abstract:
+            _check_id_type(cls)
 
     @classmethod
     @typed_cache
