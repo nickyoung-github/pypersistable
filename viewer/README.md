@@ -8,24 +8,29 @@ It is written in TypeScript with React, and talks to the service in `pypersistab
 
 ## Trying it
 
-From the repository's root, run the service over a small store made for the purpose:
+From the repository's root:
 
 ```
 uv run --extra test python examples/example-viewer.py
 ```
 
-Then, in this folder:
+This makes a store of sample objects, builds the app if need be (which needs npm), starts the service and opens
+the viewer in your browser. Its docstring lists a few things to try.
+
+To browse a store of your own, call `serve(store)` from a script that has imported your classes: see
+`pypersistable/browse_service.py`. `npm run build` writes the app to `dist/`, which `serve(store, viewer=...)`
+serves from the same address as the service.
+
+## Working on it
+
+Run the example above (or your own service) on port 8000, then in this folder:
 
 ```
 npm install
 npm run dev
 ```
 
-and open the address it prints. To browse a store of your own, call `serve(store)` from a script that has imported
-your classes: see `pypersistable/browse_service.py`.
-
-`npm run build` writes the app to `dist/`, which `serve(store, viewer=...)` can serve from the same address as the
-service.
+and open the address it prints. The app is then rebuilt as you change it, and asks the service on port 8000.
 
 ## How it is laid out
 

@@ -507,8 +507,9 @@ from pypersistable.browse_service import serve
 serve(store)  # At http://127.0.0.1:8000, until interrupted
 ```
 
-The app itself is in [viewer](viewer) (see its README to build and run it), and
-[examples/example-viewer.py](examples/example-viewer.py) runs the service over a small store to try it with.
+The app itself is in [viewer](viewer) (see its README to build and run it). To try it,
+[examples/example-viewer.py](examples/example-viewer.py) makes a store of sample objects, starts the service and
+opens the viewer on it.
 
 Note:
 - The service reads through the store, so it needs the classes of the objects to be registered
