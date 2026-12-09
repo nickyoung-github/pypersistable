@@ -140,14 +140,16 @@ class Timeline(Identifiable):
 
 @dataclass(frozen=True, kw_only=True)
 class Event(Unique):
-    """Base class of the events in a timeline. Events are written by the methods of StoredTimeline, not directly."""
+    """Base class of the events in a timeline. Events are written by the methods of StoredTimeline, not directly.
+
+    An event holds no time of its own. Like any stored object it has an effective time and an entry time, which you
+    can read from its object_effective_time and object_entry_time.
+    """
 
     timeline: Reference[Timeline]
     number: int
     """Its position in the timeline: one more than the highest number the writer could see, in any store of the
     union"""
-    at: dt.datetime
-    """When it was written"""
     provisional: bool = False
     """Only matters in a UnionStore. Normally our event wins over events in the stores behind ours. A provisional
     event instead gives way: it is ignored once a store behind gets an event that we had not seen and that changes
@@ -271,6 +273,26 @@ def _deleted(layers: list[list[Event]]) -> set[str]:
     return deleted
 
 
+def _as_of(
+    layers: list[list[Event]], effective_time: dt.datetime, entry_time: dt.datetime
+) -> list[list[Event]]:
+    """The events of each store as of the two times: without those that take effect after effective_time or were
+    written after entry_time. As in the stores, datetime.max means no limit."""
+
+    def by(time: dt.datetime | None, limit: dt.datetime) -> bool:
+        return limit == dt.datetime.max or (time is not None and time <= limit)
+
+    return [
+        [
+            e
+            for e in layer
+            if by(e.object_effective_time, effective_time)
+            and by(e.object_entry_time, entry_time)
+        ]
+        for layer in layers
+    ]
+
+
 def _unseen(event: Event, behind: list[list[Event]]) -> Iterator[Event]:
     """The events in the stores behind that the writer of `event` had not seen: those after the last one it saw"""
     for layer in behind:
@@ -278,13 +300,19 @@ def _unseen(event: Event, behind: list[list[Event]]) -> Iterator[Event]:
         yield from (e for e in layer if e.number > last)
 
 
-def _active(layers: list[list[Event]]) -> list[Event]:
+def _active(
+    layers: list[list[Event]], known: list[list[Event]] | None = None
+) -> list[Event]:
     """The events that count towards the state, in the order they are applied.
 
     `layers` holds the events of each store, back store first. Each store's events are applied after those of the
     stores behind it, so ours win. Left out are deleted events, the Deleted events themselves, and provisional
     events that have given way (see Event.provisional).
+
+    known: every event of each store, if `layers` holds only those as of a time. We need them all to work out what
+    the writer of a provisional event had seen, because the last event it saw may not be among those in `layers`.
     """
+    known = layers if known is None else known
     deleted = _deleted(layers)
     active: list[Event] = []
     for i, layer in enumerate(layers):
@@ -297,7 +325,7 @@ def _active(layers: list[list[Event]]) -> list[Event]:
             and not (
                 e.provisional
                 and any(
-                    _id(o) in behind and e.overlaps(o) for o in _unseen(e, layers[:i])
+                    _id(o) in behind and e.overlaps(o) for o in _unseen(e, known[:i])
                 )
             )
         )
@@ -346,15 +374,12 @@ class StoredTimeline[T: Mapping[str, Any]]:
     def timeline(self) -> Timeline:
         return Timeline(str(self.subject.object_id), self.of.__name__)
 
-    def _read(self, at: dt.datetime | None = None) -> list[list[Event]]:
-        # The events of each store, back store first, each in the order written. `at` leaves out later events
+    def _read(self) -> list[list[Event]]:
+        # The events of each store, back store first, each in the order written
         timeline = self.timeline
         found = select(*_EVENTS).where(lambda e: e.timeline == timeline)
         return [
-            sorted(
-                (e for e in layer.exec(found) if at is None or e.at <= at),
-                key=lambda e: e.number,
-            )
+            sorted(layer.exec(found), key=lambda e: e.number)
             for layer in reversed(list(_layers(self.store)))
         ]
 
@@ -366,24 +391,49 @@ class StoredTimeline[T: Mapping[str, Any]]:
         # Wraps a state in the object that is persisted
         return type_adapter(State[self.of]).validate_python({"value": state})
 
-    def events(self, at: dt.datetime | None = None) -> list[Event]:
+    def events(
+        self,
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> list[Event]:
         """Every event, including deleted ones: the back store's first, each store's in the order written.
 
-        at: only events written by this time. The other read methods take it too.
+        The two times read the timeline as of the past, and mean the same as when reading any object from a store.
+        The other read methods take them too.
+
+        effective_time: leave out events that take effect after this time.
+        entry_time: leave out events written after this time, to see the timeline as we knew it then.
         """
-        return list(chain.from_iterable(self._read(at)))
+        return list(
+            chain.from_iterable(_as_of(self._read(), effective_time, entry_time))
+        )
 
-    def active(self, at: dt.datetime | None = None) -> list[Event]:
+    def active(
+        self,
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> list[Event]:
         """The events that count towards the state, in the order they are applied"""
-        return _active(self._read(at))
+        known = self._read()
+        return _active(_as_of(known, effective_time, entry_time), known)
 
-    def state(self, at: dt.datetime | None = None) -> T:
+    def state(
+        self,
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> T:
         """The current state. Empty if nothing has been created."""
-        return self._valid(_state(self.active(at)))
+        return self._valid(_state(self.active(effective_time, entry_time)))
 
-    def cancelled(self, at: dt.datetime | None = None) -> bool:
+    def cancelled(
+        self,
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> bool:
         """Whether the timeline has been cancelled (and the cancellation not deleted)"""
-        return any(isinstance(e, Cancelled) for e in self.active(at))
+        return any(
+            isinstance(e, Cancelled) for e in self.active(effective_time, entry_time)
+        )
 
     def create(
         self,
@@ -391,16 +441,18 @@ class StoredTimeline[T: Mapping[str, Any]]:
         *,
         restate: bool = False,
         provisional: bool = False,
-        now: dt.datetime | None = None,
+        effective_time: dt.datetime = dt.datetime.max,
     ) -> Created:
         """Sets the whole state. Also writes the subject, if the store does not have it yet.
 
         restate: pass True to replace the state of a timeline that already exists. Without it that is an error.
         provisional: see Event.provisional.
-        now: the time to record, if not the current time.
+        effective_time: when the event takes effect, if not now. Reading the timeline as of an earlier effective time
+        leaves the event out. It does not change the order events are applied in, which is always the order they
+        were written in. The other methods that write an event take it too.
         """
         said = {"state": self._state(state), "provisional": provisional}
-        return self._write(Created, now, restate, **said)
+        return self._write(Created, effective_time, restate, **said)
 
     def amend(
         self,
@@ -408,7 +460,7 @@ class StoredTimeline[T: Mapping[str, Any]]:
         *,
         overlay: bool = True,
         provisional: bool = False,
-        now: dt.datetime | None = None,
+        effective_time: dt.datetime = dt.datetime.max,
     ) -> Amended:
         """Changes part of the state. `state` holds only the keys being changed.
 
@@ -419,13 +471,13 @@ class StoredTimeline[T: Mapping[str, Any]]:
             "overlay": overlay,
             "provisional": provisional,
         }
-        return self._write(Amended, now, **said)
+        return self._write(Amended, effective_time, **said)
 
     def remove(
         self,
         *paths: tuple[Any, ...],
         provisional: bool = False,
-        now: dt.datetime | None = None,
+        effective_time: dt.datetime = dt.datetime.max,
     ) -> Removed:
         """Removes values from the state. Each path is the keys leading to one value, e.g.
         ("holidays", date(2022, 9, 19))"""
@@ -435,23 +487,25 @@ class StoredTimeline[T: Mapping[str, Any]]:
             "paths": tuple(tuple(map(_text, p)) for p in paths),
             "provisional": provisional,
         }
-        return self._write(Removed, now, **said)
+        return self._write(Removed, effective_time, **said)
 
-    def delete(self, event: Event, *, now: dt.datetime | None = None) -> Deleted:
+    def delete(
+        self, event: Event, *, effective_time: dt.datetime = dt.datetime.max
+    ) -> Deleted:
         """Undoes an event, so the state is as if it had never been written.
 
         Prefer this to amending back when a change was a mistake: the history then shows what really happened.
         """
-        return self._write(Deleted, now, deletes=_id(event))
+        return self._write(Deleted, effective_time, deletes=_id(event))
 
-    def cancel(self, *, now: dt.datetime | None = None) -> Cancelled:
+    def cancel(self, *, effective_time: dt.datetime = dt.datetime.max) -> Cancelled:
         """Marks the timeline as cancelled. After this, the only change allowed is deleting the cancellation."""
-        return self._write(Cancelled, now)
+        return self._write(Cancelled, effective_time)
 
     def _write[E: Event](
         self,
         kind: type[E],
-        now: dt.datetime | None,
+        effective_time: dt.datetime,
         restate: bool = False,
         **said: Any,
     ) -> E:
@@ -481,15 +535,9 @@ class StoredTimeline[T: Mapping[str, Any]]:
         ):
             raise ValueError(f"{self} has no {', '.join('.'.join(p) for p in missing)}")
 
-        # Make sure the event is timestamped later than every event we can see, even if our clock is behind.
-        # Reading the timeline as of a past time then gives exactly what was there at that time
-        at = now or dt.datetime.now(dt.UTC)
-        if known and at <= (latest := max(e.at for e in known)):
-            at = latest + dt.timedelta(microseconds=1)
         event = kind(
             timeline=self.timeline,
             number=max((e.number for e in known), default=0) + 1,
-            at=at,
             seen=tuple(_id(layer[-1]) for layer in layers[:-1] if layer),
             **said,
         )
@@ -505,8 +553,8 @@ class StoredTimeline[T: Mapping[str, Any]]:
         written = replace(event, timeline=timeline)
 
         if kind is Created and not self.store.read([self.subject.object_id]):
-            self.store.write([self.subject])
-        self.store.write([written])
+            self.store.write([self.subject], effective_time)
+        self.store.write([written], effective_time)
         return cast(E, written)
 
 

@@ -33,10 +33,13 @@ TypeRegistry().register("Calendar", Calendar)
 
 
 def show(
-    title: str, timeline: StoredTimeline[CalendarState], at: dt.datetime | None = None
+    title: str,
+    timeline: StoredTimeline[CalendarState],
+    effective_time: dt.datetime = dt.datetime.max,
 ):
     print(f"\n{title}")
-    for date, name in sorted(timeline.state(at).get("holidays", {}).items()):
+    holidays = timeline.state(effective_time).get("holidays", {})
+    for date, name in sorted(holidays.items()):
         print(f"  {date}: {name}")
 
 
@@ -60,7 +63,7 @@ def main():
         )
         theirs.create(
             {"holidays": {christmas: "Christmas Day", boxing: "Boxing Day"}},
-            now=on(1, 1),
+            effective_time=on(1, 1),
         )
         show(
             "1 September: only the central store has events, so we see its calendar",
@@ -69,16 +72,17 @@ def main():
 
         # --- A holiday we expect, before the central store has it
         expected = ours.amend(
-            {"holidays": {funeral: "State funeral (expected)"}}, now=on(9)
+            {"holidays": {funeral: "State funeral (expected)"}}, effective_time=on(9)
         )
         show("9 September: we add the holiday we expect to our local store", ours)
         show("   ...the central store on its own does not have it", theirs)
 
         theirs.amend(
-            {"holidays": {funeral: "Bank Holiday for the State Funeral"}}, now=on(12)
+            {"holidays": {funeral: "Bank Holiday for the State Funeral"}},
+            effective_time=on(12),
         )
         show("12 September: the central store adds it too, but ours still wins", ours)
-        ours.delete(expected, now=on(13))
+        ours.delete(expected, effective_time=on(13))
         show("13 September: we delete ours, so the central one shows", ours)
         show(
             "   ...and we can still see the calendar as we had it on 10 September",
@@ -87,11 +91,11 @@ def main():
         )
 
         # --- Removing a central holiday: the Grinch steals Christmas
-        ours.remove(("holidays", christmas), now=on(14))
+        ours.remove(("holidays", christmas), effective_time=on(14))
         show(
             "14 September: the Grinch steals Christmas, so we remove 25 December", ours
         )
-        theirs.amend({"holidays": {christmas: "Christmas"}}, now=on(15))
+        theirs.amend({"holidays": {christmas: "Christmas"}}, effective_time=on(15))
         show(
             "15 September: the central store renames 25 December, but it stays stolen",
             ours,
@@ -101,25 +105,29 @@ def main():
         ours.amend(
             {"holidays": {new_year: "New Year (expected)"}},
             provisional=True,
-            now=on(17),
+            effective_time=on(17),
         )
         show("17 September: a provisional holiday of ours", ours)
         theirs.amend(
-            {"holidays": {new_year: "New Year's Day (substitute)"}}, now=on(18)
+            {"holidays": {new_year: "New Year's Day (substitute)"}},
+            effective_time=on(18),
         )
         show(
             "18 September: the central store publishes its own, so ours gives way", ours
         )
 
         # --- Undoing an amendment by deleting it
-        mistaken = ours.amend({"holidays": {boxing: "St Stephen's Day"}}, now=on(20))
+        mistaken = ours.amend(
+            {"holidays": {boxing: "St Stephen's Day"}}, effective_time=on(20)
+        )
         show("20 September: we rename Boxing Day by mistake", ours)
-        ours.delete(mistaken, now=on(21))
+        ours.delete(mistaken, effective_time=on(21))
         show("21 September: we delete that amendment rather than amending back", ours)
 
         print("\nThe full history: the central store's events, then ours")
         for event in ours.events():
-            print(f"  {event.number:2} {event.at:%d %b}: {type(event).__name__}")
+            effective = event.object_effective_time
+            print(f"  {event.number:2} {effective:%d %b}: {type(event).__name__}")
 
 
 if __name__ == "__main__":

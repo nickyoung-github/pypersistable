@@ -57,7 +57,9 @@ class _Columns:
 
 
 class Persistable:
-    __object_entry_time = None  # Not annotated, so that it is not a field
+    # Not annotated, so that they are not fields
+    __object_entry_time = None
+    __object_effective_time = None
 
     c = _Columns()
     """A stand-in for the class, whose attributes are the query columns of its fields: Trade.c.notional > 1e6. As
@@ -74,6 +76,14 @@ class Persistable:
     def _set_object_entry_time(self, entry_time: dt.datetime):
         # Not setattr, which frozen dataclasses disallow
         object.__setattr__(self, "_Persistable__object_entry_time", entry_time)
+
+    @property
+    def object_effective_time(self) -> dt.datetime | None:
+        """The effective time of the persisted version of this object, if it was read or written, else None"""
+        return self.__object_effective_time
+
+    def _set_object_effective_time(self, effective_time: dt.datetime):
+        object.__setattr__(self, "_Persistable__object_effective_time", effective_time)
 
     @classmethod
     def __get_pydantic_core_schema__(
