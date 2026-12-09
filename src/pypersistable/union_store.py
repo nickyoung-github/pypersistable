@@ -1,6 +1,6 @@
 import datetime as dt
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .persistable import Persistable
 from .persistable_id import PersistableId
@@ -37,6 +37,24 @@ class UnionStore(PersistableStore):
             if wanted:
                 found |= layer.read(wanted, effective_time, entry_time)
                 wanted -= found.keys()
+        return found
+
+    def read_records(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> dict[PersistableId, Any]:
+        # As read: the copy nearest the front which is not deleted. If every copy is deleted, the one nearest the front
+        found: dict[PersistableId, Any] = {}
+        for layer in self.layers:
+            for object_id, record in layer.read_records(
+                object_ids, effective_time, entry_time
+            ).items():
+                if object_id not in found or (
+                    record._active and not found[object_id]._active
+                ):
+                    found[object_id] = record
         return found
 
     def write(

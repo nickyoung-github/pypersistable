@@ -211,6 +211,16 @@ class PersistableStoreBase(PersistableStore):
         records = self.__read(ids, effective_time, entry_time, ReferenceResolver())
         return {ids[i]: r._data for i, r in records.items() if r._active}
 
+    def read_records(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> dict[PersistableId, _DataRecord]:
+        ids = {str(i): i for i in object_ids}
+        records = self.__read(ids, effective_time, entry_time, ReferenceResolver())
+        return {ids[i]: r for i, r in records.items()}
+
     def exec[T: Persistable](
         self,
         statement: "Select[T]",

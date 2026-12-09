@@ -28,3 +28,26 @@ jobs:
       - run: uv run ruff format --check
       - run: uv run pyright
       - run: uv run pytest --cov
+
+  # The viewer app: see viewer/README.md
+  viewer:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: viewer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - run: uv sync --locked --extra test
+      - run: npm ci
+      # The types generated from the service's description are checked in: fail if they are out of date
+      - run: npm run types && git diff --exit-code src/api/schema.d.ts
+      - run: npm test
+      - run: npm run build

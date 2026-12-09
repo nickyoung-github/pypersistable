@@ -67,6 +67,10 @@ class TypeRegistry[T]:
     def root(self, typ: type[T]) -> Path:
         return self.__type_info(typ).root
 
+    def names(self) -> tuple[str, ...]:
+        """The names every type is registered under, in order"""
+        return tuple(sorted(self.__by_name))
+
     def get_type(self, name: str) -> type[T]:
         try:
             return self.__by_name[name].resolved_type
