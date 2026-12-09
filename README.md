@@ -357,6 +357,133 @@ An object can also specify an `entry_time` while being written. This allows you 
 time but still allow you to see what would have been observed at the original time of writing, for example, if you
 wish to back-date a change to an order.
 
+### `UnionStore`
+A `UnionStore` reads several stores as if they were one, e.g. our own store in front of a shared one that we cannot
+change:
+
+```python
+union = UnionStore(local, central)
+```
+
+Writes and deletes go to the first store only (the front). When several stores hold the same object, reads and
+queries return the copy nearest the front. Note:
+- Deleting an object from the front makes the copy in a store behind visible again
+- A query finds an object if any store's copy matches, but returns the copy nearest the front, which may not match
+- The objects an object references are read from the same store as it, not from elsewhere in the union
+
+### Event-sourced objects
+A `Timelined` object does not store its state. It stores a history of events, and its state is worked out by
+applying them in order. A calendar's holidays or a deal's terms are examples.
+
+Declare the state as a `TypedDict` with `total=False`, so that a change to part of the state can be written as the
+same type. A `Timelined` is an `Identifiable`, so give it id fields:
+
+```python
+from pypersistable.events import Timelined
+
+
+class CalendarState(TypedDict, total=False):
+    holidays: dict[dt.date, str]
+
+
+@dataclass(frozen=True)
+class Calendar(Timelined[CalendarState]):
+    name: IdField[str]
+
+
+xlon, funeral, boxing = (
+    Calendar(name="XLON"),
+    dt.date(2022, 9, 19),
+    dt.date(2022, 12, 26),
+)
+theirs = xlon.timeline(central)
+theirs.create({"holidays": {boxing: "Boxing Day"}})
+
+# We expect a holiday that the central store does not have yet, so we add it to our own store
+ours = xlon.timeline(UnionStore(local, central))
+expected = ours.amend({"holidays": {funeral: "State funeral"}})
+ours.state()  # {"holidays": {boxing: "Boxing Day", funeral: "State funeral"}}
+theirs.state()  # {"holidays": {boxing: "Boxing Day"}}: the central store knows nothing of ours
+
+# The central store then adds the holiday itself. Ours still wins, until we delete it
+theirs.amend({"holidays": {funeral: "Bank Holiday for the State Funeral"}})
+ours.delete(expected)
+ours.state()["holidays"][funeral]  # "Bank Holiday for the State Funeral"
+```
+
+`timeline(store)` gives the object's timeline in that store. Events are only ever added, with these methods:
+- `create` sets the whole state, and writes the object itself if the store does not have it. Creating a timeline
+  that already exists is an error unless you pass `restate=True`, which replaces the whole state
+- `amend` changes part of the state. Nested dictionaries are merged; pass `overlay=False` to replace each key given
+  instead
+- `remove` removes values, each given as the keys leading to it, e.g. `("holidays", funeral)`
+- `delete` undoes an earlier event, as if it had never been written. Use it when a change was a mistake, rather
+  than amending back, so that the history shows what really happened. A deletion can itself be deleted
+- `cancel` marks the timeline as cancelled. Its state is unchanged, and the only change then allowed is deleting
+  the cancellation
+
+Each method checks that the change is allowed (raising a `ValueError` if not), writes one event and returns it.
+To read a timeline:
+- `state()` is the current state
+- `events()` is every event, and `active()` those that count towards the state, in the order they are applied
+- `cancelled()` says whether it has been cancelled
+
+Each takes a time, `at`, to read the timeline as it was then.
+
+An object can have several kinds of state, each with its own timeline. `timeline(store)` is the first one's, and
+`timeline[PositionState](store)` picks another:
+
+```python
+@dataclass(frozen=True)
+class Deal(Timelined[DealState, PositionState, FeedState]):
+    deal_id: IdField[str]
+
+
+deal.timeline[PositionState](
+    store
+).state()  # A PositionState, and type checkers know it
+```
+
+#### In a `UnionStore`
+New events are written to the front store, and the events of every store are read. Each store's events are applied
+after those of the stores behind it, so our changes win over theirs, even over changes they make later.
+
+Pass `provisional=True` to an action for the opposite: the event is ignored once a store behind gets an event that
+we had not seen and that changes any of the same values.
+
+#### How events are stored
+Events are ordinary persisted objects, one class per action: `Created`, `Amended`, `Removed`, `Deleted` and
+`Cancelled`. Each refers to:
+- A `Timeline`, which says which state of which object it belongs to
+- For `Created` and `Amended`, an object holding the state. `State[CalendarState]` is its class, and the
+  `TypedDict` is its `value`
+
+So both can be queried:
+
+```python
+from pypersistable.events import Amended, Created, State
+
+named = store.exec(
+    select(State[CalendarState]).where(lambda s: s.value.name == "London")
+)
+store.exec(select(Created, Amended).where(lambda e: col(e.state).in_(named)))
+```
+
+[examples/example-calendar-events.py](examples/example-calendar-events.py) shows a calendar with local overrides,
+and [examples/example-deal-events.py](examples/example-deal-events.py) a deal with terms, positions and feeds.
+
+Note:
+- Timelines need a store that supports queries (see [Querying](#querying))
+- Two writers cannot add events to a timeline at the same moment: the second gets a `WriteConflictError` (see
+  [Overwriting](#overwriting)). `SQLStore` and `DeltaStore` guarantee this. `FSStore` only catches it if the first
+  write has finished before the second is checked
+- Setting a key to `None` is the same as leaving it out
+- A key that the `TypedDict` does not declare is rejected
+- Type checkers treat every key of a `total=False` state as possibly missing, so read them with `get`
+- States are stored under the name of their `TypedDict` (and events as `EventCreated` etc.), so renaming a state
+  class loses track of its events
+- `state()` raises if the events do not add up to a valid state, e.g. a state with a required key and no events
+
 ### Schema evolution
 Fields may be added to a type, with defaults, which apply when reading objects written before they were added.
 Changing a field's type is not supported, nor is removing (or renaming) a field: writing a type which lacks a field
@@ -409,6 +536,8 @@ The Parquet schema is generated from the type hints, with:
   may differ in type
 - `dict`, and pydantic-addons' `frozendict`, as maps, in ascending order of key, whose keys must be scalar:
   composite ones, e.g. tuples, raise `UnsupportedTypeError`
+- A `TypedDict` as a struct with a field for each key, like a dataclass. A key that is left out is stored as
+  null, so it is read back as `None`
 - `UUID` as strings
 - `Reference` as the referenced object's `object_id`
 - `DiscriminatedUnion` as a struct of a nullable field per member, named by its type specifier

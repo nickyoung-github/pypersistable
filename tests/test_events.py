@@ -1,0 +1,494 @@
+"""Event-sourced objects, in a single store and in a union of stores. Run against each kind of store that supports
+queries."""
+
+import datetime as dt
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from typing import TypedDict, assert_type
+
+import pytest
+from models import registry
+from pydantic import ValidationError
+from sqlalchemy import create_engine
+
+from pypersistable import (
+    FSStore,
+    IdField,
+    PersistableStoreBase,
+    UnionStore,
+    WriteConflictError,
+)
+from pypersistable.delta_store import DeltaStore
+from pypersistable.events import (
+    Amended,
+    Cancelled,
+    Created,
+    Event,
+    State,
+    StoredTimeline,
+    Timeline,
+    Timelined,
+)
+from pypersistable.query import select
+from pypersistable.sql_store import SQLStore
+
+UTC = dt.UTC
+
+
+class ECalendarState(TypedDict, total=False):
+    holidays: dict[dt.date, str]
+    name: str
+    note: str | None
+
+
+class ETerms(TypedDict, total=False):
+    price: float
+    quantity: float
+
+
+class EDealState(TypedDict, total=False):
+    terms: ETerms
+    references: dict[str, str]
+
+
+class EPosition(TypedDict, total=False):
+    quantity: float
+    price: float
+
+
+class EPositionState(TypedDict, total=False):
+    positions: dict[str, EPosition]
+    lots: list[EPosition]
+
+
+class ENamed(TypedDict):
+    """A state with a required key"""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class ECalendar(Timelined[ECalendarState]):
+    name: IdField[str]
+
+
+@dataclass(frozen=True)
+class EDeal(Timelined[EDealState, EPositionState, ENamed]):
+    deal_id: IdField[str]
+
+
+class ESpecialDeal(EDeal): ...
+
+
+for _typ in (ECalendar, EDeal):
+    registry.register(_typ.__name__, _typ)
+
+XLON = ECalendar(name="XLON")
+DEAL = EDeal(deal_id="GE-10Y")
+BOXING, FUNERAL, EASTER = (
+    dt.date(2022, 12, 26),
+    dt.date(2022, 9, 19),
+    dt.date(2023, 4, 10),
+)
+
+
+def on(day: int, hour: int = 9) -> dt.datetime:
+    return dt.datetime(2022, 9, day, hour, tzinfo=UTC)
+
+
+@pytest.fixture(params=["Parquet", "Delta", "SQLite"])
+def layer(request, tmp_path) -> Iterator[Callable[[str], PersistableStoreBase]]:
+    """Returns a function that makes a new, separate store with the given name"""
+    engines = []
+
+    def make(name: str) -> PersistableStoreBase:
+        if request.param == "SQLite":
+            engines.append(create_engine(f"sqlite:///{tmp_path}/{name}.db"))
+            return SQLStore(engines[-1])
+        kind = DeltaStore if request.param == "Delta" else FSStore
+        return kind(f"file://{tmp_path}/{name}")
+
+    yield make
+    for engine in engines:
+        engine.dispose()
+
+
+@pytest.fixture
+def store(layer) -> PersistableStoreBase:
+    return layer("back")
+
+
+@pytest.fixture
+def union(layer, store) -> UnionStore:
+    """Our own store in front of `store`"""
+    return UnionStore(layer("front"), store)
+
+
+@pytest.fixture
+def theirs(store) -> StoredTimeline[ECalendarState]:
+    """The calendar's timeline in the back store, already created"""
+    timeline = XLON.timeline(store)
+    timeline.create({"holidays": {BOXING: "Boxing Day"}})
+    return timeline
+
+
+@pytest.fixture
+def ours(union, theirs) -> StoredTimeline[ECalendarState]:
+    """The same timeline, read and written through the union"""
+    return XLON.timeline(union)
+
+
+def numbered(timeline: StoredTimeline) -> list[tuple[int, type[Event]]]:
+    return [(e.number, type(e)) for e in timeline.events()]
+
+
+def test_states_of_a_class(store):
+    assert ECalendar.states() == (ECalendarState,)
+    assert ESpecialDeal.states() == (EDealState, EPositionState, ENamed)
+    assert isinstance(vars(Timelined)["timeline"], type(EDeal.timeline))
+
+    # timeline(store) is for the first state, timeline[X](store) for state X, and type checkers know which
+    assert_type(XLON.timeline(store), StoredTimeline[ECalendarState])
+    assert_type(DEAL.timeline(store), StoredTimeline[EDealState])
+    assert_type(DEAL.timeline[EPositionState](store), StoredTimeline[EPositionState])
+    assert DEAL.timeline(store) == StoredTimeline(DEAL, EDealState, store)
+    assert DEAL.timeline[EPositionState](store) == StoredTimeline(
+        DEAL, EPositionState, store
+    )
+    assert str(DEAL.timeline(store)) == f"EDealState of {DEAL}"
+
+    with pytest.raises(TypeError, match="EDeal has no ECalendarState"):
+        DEAL.timeline[ECalendarState]
+
+    @dataclass(frozen=True)
+    class Bare(Timelined):
+        name: IdField[str]
+
+    with pytest.raises(TypeError, match="Bare is not declared with its states"):
+        Bare(name="a").timeline(store)
+
+    @dataclass(frozen=True)
+    class OfDict(Timelined[dict[str, int]]):
+        name: IdField[str]
+
+    with pytest.raises(TypeError, match="The states of OfDict are not TypedDicts"):
+        OfDict(name="a").timeline(store)
+
+    # It is an Identifiable, so needs id fields
+    with pytest.raises(TypeError, match="does not define any id fields"):
+
+        class NoIds(Timelined[ECalendarState]): ...
+
+
+def test_created_amended_and_removed(store):
+    timeline = DEAL.timeline(store)
+    assert timeline.state() == {} and timeline.events() == []
+    for act in (
+        lambda: timeline.amend({"terms": {"price": 98.6}}),
+        lambda: timeline.remove(("terms",)),
+        timeline.cancel,
+    ):
+        with pytest.raises(ValueError, match="EDealState of .* has not been created"):
+            act()
+    assert not store.read([DEAL.object_id])
+
+    created = timeline.create(
+        {"terms": {"price": 98.5, "quantity": 10e6}, "references": {"ISIN": "US1"}}
+    )
+    assert isinstance(created, Created) and created.number == 1
+    assert created.timeline == Timeline(str(DEAL.object_id), "EDealState")
+    assert created.timeline.last == str(created.object_id)
+    # The state is wrapped in a persistable object, which is stored like any other
+    assert isinstance(created.state, State)
+    assert type(created.state) is State[EDealState]
+    assert issubclass(State[EDealState], State)
+    assert State[EDealState].__name__ == "EDealState"
+    assert store.exec(select(State[EDealState])) == [created.state]
+    with pytest.raises(TypeError, match="A state must be a TypedDict"):
+        State[dict[str, int]]
+    assert timeline.events() == timeline.active() == [created]
+    # Creating the timeline also writes the subject
+    assert EDeal.read(store, deal_id="GE-10Y") == DEAL
+    with pytest.raises(ValueError, match="has already been created"):
+        timeline.create({})
+
+    # Amending changes only the keys given, merging nested dicts
+    amended = timeline.amend({"terms": {"price": 98.6}, "references": {"CUSIP": "1"}})
+    assert isinstance(amended, Amended) and amended.number == 2
+    assert amended.timeline.last == str(amended.object_id)
+    assert timeline.state() == {
+        "terms": {"price": 98.6, "quantity": 10e6},
+        "references": {"ISIN": "US1", "CUSIP": "1"},
+    }
+    # With overlay=False the key's value is replaced instead of merged
+    timeline.amend({"references": {"SEDOL": "2"}}, overlay=False)
+    assert timeline.state().get("references") == {"SEDOL": "2"}
+
+    removed = timeline.remove(("references", "SEDOL"), ("terms", "quantity"))
+    assert removed.paths == (("references", "SEDOL"), ("terms", "quantity"))
+    assert timeline.state() == {"terms": {"price": 98.6}, "references": {}}
+    with pytest.raises(ValueError, match="has no references.SEDOL, terms.price.of"):
+        timeline.remove(("references", "SEDOL"), ("terms", "price", "of"))
+    for nothing in ((), ((),)):
+        with pytest.raises(ValueError, match="Nothing to remove"):
+            timeline.remove(*nothing)
+
+    # Restating replaces the whole state
+    restated = timeline.create({"terms": {"price": 99.0}}, restate=True)
+    assert timeline.state() == {"terms": {"price": 99.0}}
+    assert numbered(timeline)[-1] == (5, Created)
+    assert timeline.active()[-1] == restated
+
+
+def test_states_given_are_checked(store):
+    timeline = DEAL.timeline(store)
+    for unknown in ({"other": 1}, {"terms": {"prce": 98.5}}):
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+            timeline.create(unknown)  # pyright: ignore[reportArgumentType]
+    with pytest.raises(ValidationError):
+        timeline.create({"terms": {"price": "high"}})  # pyright: ignore[reportArgumentType]
+    assert timeline.events() == []
+
+    # Path keys that are not strings (here a date) are stored in their JSON form
+    calendar = XLON.timeline(store)
+    calendar.create({"holidays": {BOXING: "Boxing Day", FUNERAL: "State Funeral"}})
+    assert calendar.remove(("holidays", FUNERAL)).paths == (("holidays", "2022-09-19"),)
+    assert calendar.state() == {"holidays": {BOXING: "Boxing Day"}}
+
+
+def test_deleted_so_what_went_before_stands_again(store):
+    timeline = DEAL.timeline(store)
+    timeline.create({"terms": {"price": 98.5}})
+    amended = timeline.amend({"terms": {"price": 98.6}})
+    # Delete the amendment (rather than amending back), then delete that deletion
+    deleted = timeline.delete(amended)
+    assert deleted.deletes == str(amended.object_id)
+    assert timeline.state() == {"terms": {"price": 98.5}}
+    assert timeline.events()[1:] == [amended, deleted]
+    assert amended not in timeline.active() and deleted not in timeline.active()
+    restored = timeline.delete(deleted)
+    assert timeline.state() == {"terms": {"price": 98.6}}
+    with pytest.raises(ValueError, match="has already been deleted"):
+        timeline.delete(deleted)
+    timeline.delete(restored)
+    assert timeline.state() == {"terms": {"price": 98.5}}
+
+    # Deleting a restating create brings back everything it had replaced
+    restated = timeline.create({"references": {"ISIN": "US1"}}, restate=True)
+    assert timeline.state() == {"references": {"ISIN": "US1"}}
+    timeline.delete(restated)
+    assert timeline.state() == {"terms": {"price": 98.5}}
+
+    # An event from another timeline cannot be deleted here
+    other = DEAL.timeline[EPositionState](store).create(
+        {"positions": {"GE": {"quantity": 10e6}}}
+    )
+    with pytest.raises(ValueError, match="not part of EDealState"):
+        timeline.delete(other)
+
+
+def test_cancelled(store):
+    timeline = DEAL.timeline(store)
+    created = timeline.create({"terms": {"price": 98.5}})
+    assert not timeline.cancelled()
+    cancel = timeline.cancel()
+    assert isinstance(cancel, Cancelled)
+    # Cancelling does not change the state
+    assert timeline.cancelled() and timeline.state() == {"terms": {"price": 98.5}}
+    for act in (
+        lambda: timeline.amend({"terms": {"price": 98.6}}),
+        lambda: timeline.create({}, restate=True),
+        lambda: timeline.remove(("terms",)),
+        lambda: timeline.delete(created),
+        timeline.cancel,
+    ):
+        with pytest.raises(ValueError, match="EDealState of .* is cancelled"):
+            act()
+
+    timeline.delete(cancel)
+    assert not timeline.cancelled()
+    timeline.amend({"terms": {"price": 98.6}})
+    assert timeline.state() == {"terms": {"price": 98.6}}
+
+
+def test_as_it_was_at_a_time(store):
+    timeline = DEAL.timeline(store)
+    created = timeline.create({"terms": {"price": 98.5}}, now=on(1))
+    amended = timeline.amend({"terms": {"price": 98.6}}, now=on(2))
+    timeline.delete(amended, now=on(3))
+    cancel = timeline.cancel(now=on(4))
+    assert (created.at, amended.at) == (on(1), on(2))
+
+    assert timeline.state(on(1)) == timeline.state(on(3)) == {"terms": {"price": 98.5}}
+    assert timeline.state(on(2)) == {"terms": {"price": 98.6}}
+    assert timeline.events(on(1, 8)) == []
+    assert timeline.active(on(2)) == [created, amended]
+    assert not timeline.cancelled(on(3)) and timeline.cancelled(on(4))
+
+    # An event written with a clock that is behind is still timestamped after the events before it
+    late = timeline.delete(cancel, now=on(1))
+    assert late.at == on(4) + dt.timedelta(microseconds=1)
+    assert timeline.cancelled(on(4)) and not timeline.cancelled()
+
+
+def test_each_state_has_its_timeline(store):
+    terms, positions = DEAL.timeline(store), DEAL.timeline[EPositionState](store)
+    terms.create({"terms": {"price": 98.5}})
+    positions.create({"positions": {"GE": {"quantity": 10e6, "price": 98.5}}})
+    # Amending merges into values held in dicts and lists of TypedDicts too
+    positions.amend(
+        {
+            "positions": {"GE": {"quantity": 12e6}, "IBM": {"price": 1}},
+            "lots": [{"quantity": 12e6}],
+        }
+    )
+    terms.cancel()
+    assert numbered(terms) == [(1, Created), (2, Cancelled)]
+    assert numbered(positions) == [(1, Created), (2, Amended)]
+    assert not positions.cancelled() and positions.state() == {
+        "positions": {"GE": {"quantity": 12e6, "price": 98.5}, "IBM": {"price": 1}},
+        "lots": [{"quantity": 12e6}],
+    }
+    # Another subject's timeline is unaffected
+    assert EDeal(deal_id="Other").timeline(store).events() == []
+
+
+def test_what_is_left_is_a_state(store):
+    timeline = DEAL.timeline[ENamed](store)
+    created = timeline.create({"name": "GE 10 year"})
+    # Both of these would leave the state without its required key
+    with pytest.raises(ValidationError):
+        timeline.remove(("name",))
+    with pytest.raises(ValidationError):
+        timeline.delete(created)
+    assert timeline.events() == [created]
+
+
+def test_a_writer_who_has_not_read_the_latest_is_refused(store):
+    timeline = DEAL.timeline(store)
+    created = timeline.create({"terms": {"price": 98.5}})
+    read = created.timeline
+    amended = timeline.amend({"terms": {"price": 98.6}})
+
+    # Simulate a second writer who read the timeline before the amendment was written
+    late = replace(read, last="theirs")
+    written = read.object_entry_time
+    assert written
+    late._set_object_entry_time(written)
+    with pytest.raises(WriteConflictError, match="since the version written at"):
+        store.write([Cancelled(timeline=late, number=2, at=on(1))])
+    # ...and one who read it before it was created at all
+    first = replace(read, last="theirs")
+    first._set_object_entry_time(dt.datetime.min.replace(tzinfo=UTC))
+    with pytest.raises(WriteConflictError, match="since the version written at"):
+        store.write([Cancelled(timeline=first, number=1, at=on(1))])
+    assert timeline.events() == [created, amended]
+
+
+def test_ours_stand_over_theirs(theirs, ours, union):
+    assert ours.state() == theirs.state() == {"holidays": {BOXING: "Boxing Day"}}
+    # Our store has no events yet, and reading does not copy the calendar into it
+    assert numbered(ours) == [(1, Created)]
+    assert not union.layers[0].read([XLON.object_id])
+
+    expected = ours.amend({"holidays": {FUNERAL: "State funeral (expected)"}})
+    assert expected.number == 2
+    assert ours.state()["holidays"][FUNERAL] == "State funeral (expected)"
+    assert FUNERAL not in theirs.state()["holidays"]
+
+    # The back store writes without knowing about our event. Ours still wins, however many times they write
+    official = theirs.amend({"holidays": {FUNERAL: "Bank Holiday", EASTER: "Easter"}})
+    theirs.amend({"holidays": {FUNERAL: "Bank Holiday for the State Funeral"}})
+    assert official.number == expected.number
+    assert ours.state()["holidays"] == {
+        BOXING: "Boxing Day",
+        FUNERAL: "State funeral (expected)",
+        EASTER: "Easter",
+    }
+    assert [e.number for e in ours.events()] == [1, 2, 3, 2]
+    assert ours.active()[-1] == expected
+
+    # Once we delete ours, theirs takes effect
+    assert ours.delete(expected).number == 4
+    assert ours.state()["holidays"][FUNERAL] == "Bank Holiday for the State Funeral"
+
+    # We can delete one of their events. It has the same number as one of ours, and the right one is deleted
+    ours.delete(official)
+    assert ours.state()["holidays"] == {
+        BOXING: "Boxing Day",
+        FUNERAL: "Bank Holiday for the State Funeral",
+    }
+    assert theirs.state()["holidays"][EASTER] == "Easter"
+
+    # We remove a value of theirs, and it stays removed even when they restate their whole state
+    ours.remove(("holidays", BOXING))
+    theirs.create(
+        {"holidays": {BOXING: "Boxing Day", EASTER: "Easter Monday"}}, restate=True
+    )
+    assert ours.state() == {"holidays": {EASTER: "Easter Monday"}}
+    # They cancel the timeline, and we can delete their cancellation
+    cancel = theirs.cancel()
+    assert ours.cancelled()
+    ours.delete(cancel)
+    assert theirs.cancelled() and not ours.cancelled()
+
+
+def test_provisional_gives_way(theirs, ours):
+    expected = ours.amend({"holidays": {FUNERAL: "Expected"}}, provisional=True)
+    assert expected.provisional
+    gone = ours.remove(("holidays", BOXING), provisional=True)
+    named = ours.amend({"name": "Ours"}, overlay=False, provisional=True)
+    assert ours.state() == {"holidays": {FUNERAL: "Expected"}, "name": "Ours"}
+
+    # Our provisional events do not give way to an event of theirs that touches different values
+    theirs.amend({"holidays": {EASTER: "Easter"}})
+    assert ours.active()[-3:] == [expected, gone, named]
+
+    # Each one gives way when they write an event touching the same value, or a value containing it
+    theirs.amend({"holidays": {FUNERAL: "Bank Holiday"}})
+    assert ours.active()[-2:] == [gone, named]
+    assert ours.state()["holidays"] == {FUNERAL: "Bank Holiday", EASTER: "Easter"}
+    theirs.amend({"name": "London"}, overlay=False)
+    assert ours.active()[-1] == gone and ours.state()["name"] == "London"
+    theirs.create({"holidays": {BOXING: "Boxing Day"}}, restate=True)
+    assert ours.active() == theirs.active()
+    assert ours.state() == {"holidays": {BOXING: "Boxing Day"}}
+
+    # A provisional event written after seeing all of theirs stands until they write again
+    again = ours.create({"holidays": {}, "note": None}, restate=True, provisional=True)
+    assert ours.state() == {"holidays": {}}
+    theirs.remove(("holidays", BOXING))
+    assert again not in ours.active()
+
+
+def test_provisional_gives_way_whatever_its_number(theirs, ours):
+    # Our event numbers are ahead of theirs here, so numbers cannot tell us what our writer had seen: `seen` does
+    for name in "abc":
+        ours.amend({"name": name})
+    expected = ours.amend({"holidays": {FUNERAL: "Expected"}}, provisional=True)
+    assert expected.seen == (str(theirs.events()[-1].object_id),)
+    official = theirs.amend({"holidays": {FUNERAL: "Bank Holiday"}})
+    assert official.number < expected.number
+    assert expected not in ours.active()
+    assert ours.state() == {
+        "holidays": {BOXING: "Boxing Day", FUNERAL: "Bank Holiday"},
+        "name": "c",
+    }
+    # A cancellation of theirs touches no values, so our provisional event does not give way to it
+    kept = ours.amend({"name": "d"}, provisional=True)
+    theirs.cancel()
+    assert kept in ours.active() and ours.cancelled()
+
+
+def test_of_unions_of_unions(layer, theirs, union):
+    nearest = UnionStore(layer("nearest"), union)
+    middle, front = XLON.timeline(union), XLON.timeline(nearest)
+    middle.amend({"name": "Middle"})
+    front.amend({"name": "Front"})
+    theirs.amend({"name": "Back"})
+    assert [e.number for e in front.events()] == [1, 2, 2, 3]
+    assert (theirs.state().get("name"), middle.state().get("name")) == (
+        "Back",
+        "Middle",
+    )
+    assert front.state() == {"holidays": {BOXING: "Boxing Day"}, "name": "Front"}
