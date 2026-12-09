@@ -43,7 +43,7 @@ def show(
         print(f"  {date}: {name}")
 
 
-def on(day: int, month: int = 9) -> dt.datetime:
+def as_datetime(day: int, month: int = 9) -> dt.datetime:
     return dt.datetime(2022, month, day, 9, tzinfo=dt.UTC)
 
 
@@ -53,8 +53,8 @@ def main():
         # Our local store in front of the central one. We read and write through this
         union = UnionStore(FSStore(f"file://{local_dir}"), central)
 
-        xlon = Calendar(name="XLON")
-        theirs, ours = xlon.timeline(central), xlon.timeline(union)
+        cal = Calendar(name="ACME Exchange")
+        theirs, ours = cal.timeline(central), cal.timeline(union)
         funeral, christmas, boxing, new_year = (
             dt.date(2022, 9, 19),
             dt.date(2022, 12, 25),
@@ -62,8 +62,8 @@ def main():
             dt.date(2023, 1, 2),
         )
         theirs.create(
-            {"holidays": {christmas: "Christmas Day", boxing: "Boxing Day"}},
-            effective_time=on(1, 1),
+            CalendarState(holidays={christmas: "Christmas Day", boxing: "Boxing Day"}),
+            effective_time=as_datetime(1, 1),
         )
         show(
             "1 September: only the central store has events, so we see its calendar",
@@ -72,30 +72,34 @@ def main():
 
         # --- A holiday we expect, before the central store has it
         expected = ours.amend(
-            {"holidays": {funeral: "State funeral (expected)"}}, effective_time=on(9)
+            CalendarState(holidays={funeral: "State funeral (expected)"}),
+            effective_time=as_datetime(9),
         )
         show("9 September: we add the holiday we expect to our local store", ours)
         show("   ...the central store on its own does not have it", theirs)
 
         theirs.amend(
-            {"holidays": {funeral: "Bank Holiday for the State Funeral"}},
-            effective_time=on(12),
+            CalendarState(holidays={funeral: "Bank Holiday for the State Funeral"}),
+            effective_time=as_datetime(12),
         )
         show("12 September: the central store adds it too, but ours still wins", ours)
-        ours.delete(expected, effective_time=on(13))
+        ours.delete(expected, effective_time=as_datetime(13))
         show("13 September: we delete ours, so the central one shows", ours)
         show(
             "   ...and we can still see the calendar as we had it on 10 September",
             ours,
-            on(10),
+            as_datetime(10),
         )
 
         # --- Removing a central holiday: the Grinch steals Christmas
-        ours.remove(("holidays", christmas), effective_time=on(14))
+        ours.remove(("holidays", christmas), effective_time=as_datetime(14))
         show(
             "14 September: the Grinch steals Christmas, so we remove 25 December", ours
         )
-        theirs.amend({"holidays": {christmas: "Christmas"}}, effective_time=on(15))
+        theirs.amend(
+            CalendarState(holidays={christmas: "Christmas"}),
+            effective_time=as_datetime(15),
+        )
         show(
             "15 September: the central store renames 25 December, but it stays stolen",
             ours,
@@ -103,14 +107,14 @@ def main():
 
         # --- A provisional holiday: ours only until the central store has its own
         ours.amend(
-            {"holidays": {new_year: "New Year (expected)"}},
+            CalendarState(holidays={new_year: "New Year (expected)"}),
             provisional=True,
-            effective_time=on(17),
+            effective_time=as_datetime(17),
         )
         show("17 September: a provisional holiday of ours", ours)
         theirs.amend(
-            {"holidays": {new_year: "New Year's Day (substitute)"}},
-            effective_time=on(18),
+            CalendarState(holidays={new_year: "New Year's Day (substitute)"}),
+            effective_time=as_datetime(18),
         )
         show(
             "18 September: the central store publishes its own, so ours gives way", ours
@@ -118,10 +122,11 @@ def main():
 
         # --- Undoing an amendment by deleting it
         mistaken = ours.amend(
-            {"holidays": {boxing: "St Stephen's Day"}}, effective_time=on(20)
+            CalendarState(holidays={boxing: "St Stephen's Day"}),
+            effective_time=as_datetime(20),
         )
         show("20 September: we rename Boxing Day by mistake", ours)
-        ours.delete(mistaken, effective_time=on(21))
+        ours.delete(mistaken, effective_time=as_datetime(21))
         show("21 September: we delete that amendment rather than amending back", ours)
 
         print("\nThe full history: the central store's events, then ours")
