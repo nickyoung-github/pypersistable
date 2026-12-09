@@ -6,6 +6,32 @@ Any type that `pydantic.TypeAdapter` can handle (dataclasses, pydantic models et
 Objects are persisted as JSON or Parquet (with some caveats, see [Parquet](#parquet)). It could likely be extended
 to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
 
+## Contents
+
+- [Defining persistable objects](#defining-persistable-objects)
+  - [`TypeRegistry`](#typeregistry)
+  - [`Persistable`](#persistable)
+  - [`Reference`](#reference)
+  - [`DiscriminatedUnion`](#discriminatedunion)
+- [Storing persistable objects](#storing-persistable-objects)
+  - [Writing](#writing)
+  - [Reading](#reading)
+  - [Querying](#querying)
+  - [Deleting](#deleting)
+  - [Bitemporality](#bitemporality)
+  - [`UnionStore`](#unionstore)
+  - [Timelined objects](#timelined-objects)
+  - [Schema evolution](#schema-evolution)
+  - [JSON](#json)
+  - [Parquet](#parquet)
+  - [SQL](#sql)
+  - [Delta](#delta)
+- [Viewing persistable objects](#viewing-persistable-objects)
+  - [Trying it](#trying-it)
+  - [The service](#the-service)
+  - [The app](#the-app)
+  - [A viewer of your own](#a-viewer-of-your-own)
+
 ## Defining persistable objects
 
 ### `TypeRegistry`
@@ -494,29 +520,6 @@ Note:
   class loses track of its events
 - `state()` raises if the events do not add up to a valid state, e.g. a state with a required key and no events
 
-### Viewer
-A store can be browsed in a web browser. The viewer shows a table for each type, with each object as it currently
-is, the history of an object's versions, and the events of a `Timelined` object. Double-click a reference to go to
-the object it refers to.
-
-Install `pypersistable[viewer]` and run the service from a script that has imported your classes:
-
-```python
-from pypersistable.browse_service import serve
-
-serve(store)  # At http://127.0.0.1:8000, until interrupted
-```
-
-The app itself is in [viewer](viewer) (see its README to build and run it). To try it,
-[examples/example-viewer.py](examples/example-viewer.py) makes a store of sample objects, starts the service and
-opens the viewer on it.
-
-Note:
-- The service reads through the store, so it needs the classes of the objects to be registered
-- Every registered type is listed, whether or not the store has objects of it
-- Each page of a table is made by reading every object of the type, so it suits thousands of objects, not millions
-- It only reads. Deleted objects are not listed, though their history can be seen
-
 ### Schema evolution
 Fields may be added to a type, with defaults, which apply when reading objects written before they were added.
 Changing a field's type is not supported, nor is removing (or renaming) a field: writing a type which lacks a field
@@ -692,3 +695,77 @@ store.compact()  # e.g. nightly
 - A table may be registered with another engine, and written to by it, if it uses no such feature: tested with
   Databricks, as an external table of Unity Catalog, whose `OPTIMIZE`, `DELETE` and `UPDATE` left tables which
   are read and written to here as before. It writes times without their zone, which are read as of UTC
+
+## Viewing persistable objects
+
+A store can be browsed in a web browser. The viewer shows a table for each type, with each object as it currently
+is, the history of an object's versions, and the events of a `Timelined` object. Double-click a reference to go to
+the object it refers to.
+
+It has two parts. The service is part of `pypersistable`, and answers what a viewer asks of a store. The app runs in
+the web browser, and asks it.
+
+### Trying it
+[examples/example-viewer.py](examples/example-viewer.py) makes a store of sample objects, starts the service and
+opens the viewer on it. From the repository's root:
+
+```
+uv run --extra test python examples/example-viewer.py
+```
+
+It builds the app first if need be, which needs npm.
+
+### The service
+Install `pypersistable[viewer]` and run the service from a script that has imported your classes:
+
+```python
+from pypersistable.browse_service import serve
+
+serve(store)  # At http://127.0.0.1:8000, until interrupted
+```
+
+By default it can only be reached from the computer it runs on: `serve` takes a `host` and a `port`. It describes
+its requests at `/docs`.
+
+Note:
+- The service reads through the store, so it needs the classes of the objects to be registered
+- Every registered type is listed, whether or not the store has objects of it
+- Each page of a table is made by reading every object of the type, so it suits thousands of objects, not millions
+- It only reads. Deleted objects are not listed, though their history can be seen
+
+### The app
+The app itself is in [viewer](viewer) (see its README to build and run it). It is not in the package installed from
+PyPI, so it is built from this repository. In `viewer`, `npm install` then `npm run build` writes it to `viewer/dist`,
+which the service serves from its own address:
+
+```python
+from pathlib import Path
+
+serve(store, viewer=Path("viewer/dist"))
+```
+
+### A viewer of your own
+`Browser` (in `pypersistable.browse`) is everything a viewer may ask of a store, and the shapes of the answers,
+which are plain data in JSON form. It never needs the classes of the objects. `StoreBrowser` (in
+`pypersistable.store_browser`) answers from a store. A viewer written in Python calls it directly:
+
+```python
+from pypersistable.store_browser import StoreBrowser
+
+browser = StoreBrowser(store)
+page = browser.objects("Dog")
+```
+
+Any other viewer asks the service, which has a request for each method:
+
+| `Browser` method | Request |
+|---|---|
+| `types()` | `GET /api/types` |
+| `schema(type_name)` | `GET /api/types/{type_name}` |
+| `objects(type_name, query)` | `POST /api/types/{type_name}/objects`, with the query as its body |
+| `read(object_id, as_of)` | `GET /api/object?id={object_id}` |
+| `history(object_id)` | `GET /api/object/history?id={object_id}` |
+| `timeline(object_id, of, as_of)` | `GET /api/object/timeline?id={object_id}&of={of}` |
+
+An object id is a parameter, not part of the path, because it contains a `/`. The times of an `as_of` are the
+parameters `effective_time` and `entry_time`.

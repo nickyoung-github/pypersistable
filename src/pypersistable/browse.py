@@ -1,17 +1,19 @@
-"""What a viewer may ask of a store, and the shapes of the answers. A DRAFT for review: nothing here is implemented.
+"""What a viewer may ask of a store, and the shapes of the answers.
 
 A viewer shows the objects in a store as tables, one per type. It lets a person look at the history of an object and
-follow its references to other objects. Browser is everything a viewer needs for that. A viewer written in Python
-calls a Browser directly. Any other viewer calls it through a web service, which exposes each method as a request:
+follow its references to other objects. Browser is everything a viewer needs for that. StoreBrowser (in
+store_browser) answers from a store. A viewer written in Python calls a Browser directly. Any other viewer calls it
+through the web service (in browse_service), which exposes each method as a request:
 
-    types()                        GET  /types
-    schema(type_name)              GET  /types/{type_name}
-    objects(type_name, query)      POST /types/{type_name}/objects   (the query is the request's body)
-    read(object_id)                GET  /object?id={object_id}
-    history(object_id)             GET  /object/history?id={object_id}
-    timeline(object_id, of)        GET  /object/timeline?id={object_id}&of={of}
+    types()                        GET  /api/types
+    schema(type_name)              GET  /api/types/{type_name}
+    objects(type_name, query)      POST /api/types/{type_name}/objects   (the query is the request's body)
+    read(object_id, as_of)         GET  /api/object?id={object_id}
+    history(object_id)             GET  /api/object/history?id={object_id}
+    timeline(object_id, of, as_of) GET  /api/object/timeline?id={object_id}&of={of}
 
-An object id is passed as a parameter, not as part of the path, because it contains a "/".
+An object id is passed as a parameter, not as part of the path, because it contains a "/". The times of an as_of are
+passed as the parameters effective_time and entry_time.
 
 The shapes are plain data, so the web service can describe them (as OpenAPI) and a TypeScript viewer's types can be
 generated from that description.
