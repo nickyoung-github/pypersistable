@@ -1,14 +1,10 @@
 # pypersistable: low effort persistence of python objects
 
-`pypersistable` provides a mechanism for easily persisting python objects, with as little prescription as possible 
-as to how they are defined. It is primarily aimed at object models defined using the standard library `dataclass`.
+`pypersistable` provides a mechanism for easily persisting python objects with as little boilerplate as possible. It is primarily aimed at object models defined using the standard library `dataclass`.
 
 Any type that `pydantic.TypeAdapter` can handle (dataclasses, pydantic models etc.) can be made persistable.
 Objects are persisted as JSON or Parquet (with some caveats, see [Parquet](#parquet)). It could likely be extended
 to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
-
-There are some components, such as [DiscriminatedUnion](#discriminatedunion) and [ArrowConverter](#parquet),
-which can be used standalone. These may be moved out to separate packages in future.
 
 ## Defining persistable objects
 
@@ -371,7 +367,7 @@ queries return the copy nearest the front. Note:
 - A query finds an object if any store's copy matches, but returns the copy nearest the front, which may not match
 - The objects an object references are read from the same store as it, not from elsewhere in the union
 
-### Event-sourced objects
+### Timelined objects
 A `Timelined` object does not store its state. It stores a history of events, and its state is worked out by
 applying them in order. A calendar's holidays or a deal's terms are examples.
 
@@ -659,29 +655,3 @@ store.compact()  # e.g. nightly
 - A table may be registered with another engine, and written to by it, if it uses no such feature: tested with
   Databricks, as an external table of Unity Catalog, whose `OPTIMIZE`, `DELETE` and `UPDATE` left tables which
   are read and written to here as before. It writes times without their zone, which are read as of UTC
-
-## Validating dataclasses
-A dataclass is validated by pydantic when it is read, but not when it is made, or its fields are set. For that, make
-it a pydantic dataclass, of a config which validates defaults and assignments:
-
-```python
-from pydantic import ConfigDict
-from pydantic.dataclasses import dataclass
-
-from pypersistable import Identifiable, IdField
-
-
-@dataclass(config=ConfigDict(validate_assignment=True, validate_default=True))
-class Hound(Identifiable):
-    name: IdField[str]
-    heads: int = 1
-
-
-hound = Hound(
-    name="Cerberus", heads="3"
-)  # Coerced to 3, as pydantic is not in strict mode
-hound.heads = "three"  # Raises pydantic.ValidationError
-```
-
-It is persisted as any other dataclass is. `ValidatingDataclassMeta`, which did this of a plain dataclass, has been
-removed.
