@@ -7,9 +7,11 @@ calls a Browser directly. Any other viewer calls it through a web service, which
     types()                        GET  /types
     schema(type_name)              GET  /types/{type_name}
     objects(type_name, query)      POST /types/{type_name}/objects   (the query is the request's body)
-    read(object_id)                GET  /objects/{object_id}
-    history(object_id)             GET  /objects/{object_id}/history
-    timeline(object_id, of)        GET  /objects/{object_id}/timelines/{of}
+    read(object_id)                GET  /object?id={object_id}
+    history(object_id)             GET  /object/history?id={object_id}
+    timeline(object_id, of)        GET  /object/timeline?id={object_id}&of={of}
+
+An object id is passed as a parameter, not as part of the path, because it contains a "/".
 
 The shapes are plain data, so the web service can describe them (as OpenAPI) and a TypeScript viewer's types can be
 generated from that description.
@@ -67,6 +69,8 @@ class Kind(StrEnum):
     LIST = "list"
     MAP = "map"
     STRUCT = "struct"
+    OTHER = "other"
+    """Anything else, e.g. a DiscriminatedUnion: to be shown as the JSON it is sent as"""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -99,7 +103,7 @@ class Column:
     """Whether it holds one of the states of a Timelined object. Such a column is a struct, named after the state,
     and its value is worked out from the events of the object's timeline."""
     queryable: bool = True
-    """Whether a query may filter and sort on it. A state column is not, because its values are not stored."""
+    """Whether a query may filter and sort on it"""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -208,7 +212,7 @@ class StoredObject(Row):
 
     type_name: str
     timelines: tuple[str, ...] = ()
-    """For a Timelined object: the names of the states it has events for, each to be read with Browser.timeline"""
+    """For a Timelined object: the names of its states, each to be read with Browser.timeline"""
 
 
 @dataclass(frozen=True, kw_only=True)

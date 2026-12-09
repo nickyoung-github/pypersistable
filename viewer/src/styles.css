@@ -1,0 +1,455 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #16181d);
+  --panel: light-dark(#f6f7f9, #1d2027);
+  --line: light-dark(#dfe3e8, #2f343e);
+  --text: light-dark(#1c2026, #e3e6eb);
+  --dim: light-dark(#667080, #939bab);
+  --accent: light-dark(#1f5fd0, #7aa7ff);
+  --chosen: light-dark(#e3edff, #26344f);
+  --hover: light-dark(#eef1f5, #242833);
+  --changed: light-dark(#fff3c4, #4a3f17);
+  --danger: light-dark(#b3261e, #ff8a80);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 8px;
+}
+
+button.plain {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  color: var(--dim);
+}
+
+input,
+select {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.app {
+  display: grid;
+  grid-template: "top top top" auto "types main inspector" 1fr / 220px minmax(0, 1fr) auto;
+  height: 100vh;
+}
+
+.top {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+h1,
+h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.asof {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  color: var(--dim);
+}
+
+.asof label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.types {
+  grid-area: types;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  overflow: auto;
+}
+
+.types ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.type {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 4px 8px;
+}
+
+.type:hover,
+.menu button:hover,
+.version:hover {
+  background: var(--hover);
+}
+
+.type.chosen,
+.version.chosen {
+  background: var(--chosen);
+}
+
+main {
+  grid-area: main;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.table {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.table-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 8px 12px 4px;
+}
+
+.count,
+.written,
+.tree-note {
+  color: var(--dim);
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 12px 8px;
+}
+
+.chip,
+.badge {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 8px;
+  background: var(--panel);
+}
+
+.badge {
+  font-size: 11px;
+  color: var(--dim);
+  margin-left: 6px;
+}
+
+.badge.deleted {
+  color: var(--danger);
+  border-color: var(--danger);
+  margin: 0 6px 0 0;
+}
+
+.note {
+  padding: 12px;
+  color: var(--dim);
+}
+
+.note.error {
+  color: var(--danger);
+}
+
+/* The grid */
+.grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  outline: none;
+}
+
+.grid-header {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+}
+
+.grid-head {
+  position: relative;
+  flex: none;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 5px 8px;
+  border-right: 1px solid var(--line);
+  user-select: none;
+}
+
+.grid-head.sortable {
+  cursor: pointer;
+}
+
+.grid-head-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grid-sort {
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.grid-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 1;
+}
+
+.grid-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  border-bottom: 1px solid var(--line);
+}
+
+.grid-row:hover {
+  background: var(--hover);
+}
+
+.grid-row.selected {
+  background: var(--chosen);
+}
+
+.grid-cell {
+  flex: none;
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-right: 1px solid var(--line);
+}
+
+.grid-cell.numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.reference,
+.tree-value.reference {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+/* The right-click menu */
+.menu {
+  position: fixed;
+  z-index: 10;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  min-width: 180px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.2);
+}
+
+.menu button {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 4px 10px;
+}
+
+/* The panel showing one object */
+.inspector {
+  grid-area: inspector;
+  width: 440px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+}
+
+.inspector-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 12px 4px;
+  font-weight: 600;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 4px 6px;
+  color: var(--dim);
+}
+
+.tab.chosen {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+}
+
+.written {
+  margin-bottom: 8px;
+}
+
+.tree-line {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.tree-node.changed > .tree-line {
+  background: var(--changed);
+}
+
+.tree-toggle {
+  flex: none;
+  width: 16px;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--dim);
+}
+
+.tree-label {
+  flex: none;
+  color: var(--dim);
+}
+
+.tree-label::after {
+  content: ":";
+}
+
+.tree-value {
+  overflow-wrap: anywhere;
+}
+
+.tree-value.null {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.tree-go {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  color: var(--accent);
+}
+
+.tree-note {
+  padding-left: 30px;
+}
+
+.versions {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  max-height: 40%;
+  overflow: auto;
+}
+
+.version {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 4px 8px;
+}
+
+.version-user,
+.version-what {
+  color: var(--dim);
+}
+
+.events {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+}
+
+.events th,
+.events td {
+  text-align: left;
+  vertical-align: top;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.events .inactive {
+  color: var(--dim);
+}
+
+.event-detail {
+  overflow-wrap: anywhere;
+}

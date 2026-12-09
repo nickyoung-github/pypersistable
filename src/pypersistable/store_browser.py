@@ -1,0 +1,409 @@
+"""StoreBrowser answers a viewer's requests (see browse) by reading a store.
+
+It reads through the store's own methods, so the classes of the objects must be registered in the process it runs
+in. That is what lets it work with every kind of store, with a UnionStore, and with Timelined objects.
+
+For now it reads every object of a type to answer each request for a page, then filters, sorts and pages them here.
+That is fine for thousands of objects, and too slow for millions: the stores cannot yet sort or page a query.
+"""
+
+import datetime as dt
+import operator
+from collections.abc import Iterator, Mapping
+from decimal import Decimal
+from enum import Enum
+from types import NoneType, UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from uuid import UUID
+
+from pydantic import JsonValue
+
+from . import browse
+from .browse import LATEST, AsOf, Column, Kind, Op, ValueType
+from .events import (
+    Amended,
+    Cancelled,
+    Created,
+    Deleted,
+    Event,
+    Removed,
+    State,
+    StoredTimeline,
+    Timeline,
+    Timelined,
+    _id,
+    _layers,
+    _state,
+)
+from .persistable import _ID_ONLY, Persistable, _IdFieldIndicator
+from .persistable_id import PersistableId
+from .persistable_store import PersistableStore
+from .query import _held, _hints, _unwrapped, select
+from .type_registry import TypeRegistry, UnregisteredTypeError
+from .typed_cache import type_adapter
+
+type _Values = dict[str, JsonValue]
+
+# The kind of each simple type. The order matters: a bool is an int, and a datetime is a date
+_KINDS: tuple[tuple[type, Kind], ...] = (
+    (bool, Kind.BOOLEAN),
+    (int, Kind.INTEGER),
+    (float, Kind.NUMBER),
+    (Decimal, Kind.DECIMAL),
+    (str, Kind.TEXT),
+    (UUID, Kind.TEXT),
+    (dt.datetime, Kind.DATETIME),
+    (dt.date, Kind.DATE),
+    (dt.time, Kind.TIME),
+    (bytes, Kind.BYTES),
+)
+_COMPARISONS = {
+    Op.EQUALS: operator.eq,
+    Op.NOT_EQUALS: operator.ne,
+    Op.LESS: operator.lt,
+    Op.LESS_OR_EQUAL: operator.le,
+    Op.GREATER: operator.gt,
+    Op.GREATER_OR_EQUAL: operator.ge,
+}
+# The library's own types. A viewer reaches them through an object's timelines, not as tables of their own
+_INTERNAL = (Event, Timeline, State)
+
+
+def _value_type(hint: Any) -> ValueType:
+    """The type of a field, from its type hint"""
+    outer = hint
+    while get_origin(outer) is Annotated:
+        outer = get_args(outer)[0]
+    optional = get_origin(outer) in (Union, UnionType) and NoneType in get_args(outer)
+
+    def made(kind: Kind, **more: Any) -> ValueType:
+        return ValueType(kind=kind, optional=optional, **more)
+
+    def simple(typ: Any) -> ValueType:
+        kinds = (k for t, k in _KINDS if isinstance(typ, type) and issubclass(typ, t))
+        return made(next(kinds, Kind.OTHER))
+
+    held = _held(hint)
+    if held.reference:
+        return made(Kind.REFERENCE, refers_to=tuple(_registered(held.types)))
+    if held.types and held.tags is None:
+        return made(Kind.STRUCT, fields=_columns(held.types[0]))
+
+    inner, _ = _unwrapped(hint)
+    origin, args = get_origin(inner) or inner, get_args(inner)
+    if origin is Literal:
+        return simple(type(args[0]))
+    if isinstance(origin, type):
+        if issubclass(origin, Enum):
+            return simple(type(next(iter(origin)).value))
+        if issubclass(origin, Mapping) and len(args) == 2:
+            return made(Kind.MAP, keys=_value_type(args[0]), items=_value_type(args[1]))
+        if issubclass(origin, list | set | frozenset) and args:
+            return made(Kind.LIST, items=_value_type(args[0]))
+        if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+            return made(Kind.LIST, items=_value_type(args[0]))
+    return simple(origin)
+
+
+def _registered(types: tuple[type, ...]) -> Iterator[str]:
+    # The names the types are registered under, leaving out any that are not registered
+    for typ in types:
+        try:
+            yield TypeRegistry().registered_name(typ)
+        except UnregisteredTypeError:
+            pass
+
+
+def _columns(typ: type) -> tuple[Column, ...]:
+    """A column for each field of a class, or for each key of a TypedDict"""
+    return tuple(
+        Column(
+            name=name,
+            type=_value_type(hint),
+            identifies=_IdFieldIndicator in _unwrapped(hint)[1],
+        )
+        for name, hint in _hints(typ).items()
+    )
+
+
+def _states(typ: type) -> tuple[type, ...]:
+    return typ.states() if issubclass(typ, Timelined) else ()
+
+
+def _times(as_of: AsOf) -> tuple[dt.datetime, dt.datetime]:
+    # As the stores take them, where datetime.max means no limit
+    return as_of.effective_time or dt.datetime.max, as_of.entry_time or dt.datetime.max
+
+
+def _json(obj: Persistable) -> _Values:
+    """An object's fields in JSON form. Each object it refers to is given as its object id"""
+    return type_adapter(type(obj)).dump_python(
+        obj, mode="json", context={_ID_ONLY: obj}
+    )
+
+
+def _version(record: Any) -> browse.Version:
+    return browse.Version(
+        entry_time=record._entry_time,
+        effective_time=record._effective_time,
+        user=record._user,
+        host=record._host,
+        deleted=not record._active,
+    )
+
+
+def _at(values: JsonValue, path: tuple[str, ...]) -> JsonValue:
+    # The value at a path within a row, or None if there is nothing there
+    for key in path:
+        values = values.get(key) if isinstance(values, dict) else None
+    return values
+
+
+def _kind(columns: tuple[Column, ...], path: tuple[str, ...]) -> Kind:
+    # The kind of the value at a path, as far as the columns say
+    typ = ValueType(kind=Kind.STRUCT, fields=columns)
+    for key in path:
+        fields = {c.name: c.type for c in typ.fields}
+        typ = fields.get(key) or typ.items or ValueType(kind=Kind.OTHER)
+    return typ.kind
+
+
+def _comparable(value: JsonValue, kind: Kind) -> Any:
+    """A value in a form that compares correctly with others of its kind. Most JSON values already do, e.g. dates,
+    which are ISO text. A Decimal is text and does not ("10" sorts before "9"), nor does anything nested."""
+    if kind is Kind.DECIMAL and value is not None:
+        return Decimal(str(value))
+    return str(value) if isinstance(value, dict | list) else value
+
+
+def _meets(value: JsonValue, condition: browse.Filter, kind: Kind) -> bool:
+    given = condition.value
+    if condition.op is Op.IS_NULL:
+        return value is None
+    if condition.op is Op.ONE_OF:
+        return isinstance(given, list) and _comparable(value, kind) in [
+            _comparable(g, kind) for g in given
+        ]
+    if value is None:
+        return condition.op is Op.NOT_EQUALS
+    if condition.op is Op.CONTAINS:
+        if isinstance(value, str):
+            return str(given).lower() in value.lower()
+        return isinstance(value, dict | list) and given in value
+    try:
+        return _COMPARISONS[condition.op](
+            _comparable(value, kind), _comparable(given, kind)
+        )
+    except TypeError:  # Not comparable, e.g. text with a number
+        return False
+
+
+def _sort_key(sort: browse.Sort, columns: tuple[Column, ...]):
+    # What to sort rows by for one Sort
+    kind = _kind(columns, sort.path)
+
+    def key(row: tuple[Persistable, _Values]) -> tuple[bool, Any]:
+        value = _comparable(_at(row[1], sort.path), kind)
+        return (value is None) != sort.descending, value
+
+    return key
+
+
+class StoreBrowser(browse.Browser):
+    """Answers a viewer's requests by reading a store. See browse.Browser for what each method gives."""
+
+    def __init__(self, store: PersistableStore):
+        self.store = store
+
+    @staticmethod
+    def _type(type_name: str) -> type[Persistable]:
+        try:
+            return TypeRegistry().get_type(type_name)
+        except UnregisteredTypeError:
+            raise LookupError(f"No type is registered as {type_name}") from None
+
+    def _record(self, object_id: str, as_of: AsOf = LATEST) -> Any:
+        # The record of an object: see PersistableStore.read_records
+        try:
+            parsed = PersistableId.parse(object_id)
+            self._type(parsed.registered_name)
+        except (LookupError, ValueError):
+            raise LookupError(f"There is no object {object_id}") from None
+        if (
+            record := self.store.read_records([parsed], *_times(as_of)).get(parsed)
+        ) is None:
+            raise LookupError(f"There is no object {object_id}")
+        return record
+
+    def _state(self, obj: Persistable, state: type, as_of: AsOf) -> JsonValue:
+        # One state of a Timelined object, worked out from its events
+        return _state(StoredTimeline(obj, state, self.store).active(*_times(as_of)))
+
+    def types(self) -> tuple[browse.TypeSummary, ...]:
+        """Every registered type, whether or not the store has objects of it. The library's own are left out."""
+        types = (
+            (name, TypeRegistry().get_type(name)) for name in TypeRegistry().names()
+        )
+        return tuple(
+            browse.TypeSummary(name=name, states=tuple(s.__name__ for s in _states(t)))
+            for name, t in types
+            if issubclass(t, Persistable) and not issubclass(t, _INTERNAL)
+        )
+
+    def schema(self, type_name: str) -> browse.TypeSchema:
+        typ = self._type(type_name)
+        states = _states(typ)
+        return browse.TypeSchema(
+            name=type_name,
+            states=tuple(s.__name__ for s in states),
+            columns=(
+                *_columns(typ),
+                *(
+                    Column(
+                        name=s.__name__,
+                        type=ValueType(kind=Kind.STRUCT, fields=_columns(s)),
+                        state=True,
+                    )
+                    for s in states
+                ),
+            ),
+        )
+
+    def objects(
+        self, type_name: str, query: browse.Query = browse.Query()
+    ) -> browse.Page:
+        if query.deleted:
+            raise NotImplementedError("Deleted objects cannot be listed yet")
+        typ, columns = self._type(type_name), self.schema(type_name).columns
+        # Fix the entry time, so that further pages are of the same objects whatever is written meanwhile
+        entry_time = query.as_of.entry_time or dt.datetime.now(dt.UTC)
+        as_of = AsOf(effective_time=query.as_of.effective_time, entry_time=entry_time)
+        states = {s.__name__: s for s in _states(typ)}
+
+        def with_states(rows: list[tuple[Persistable, _Values]], names: set[str]):
+            for obj, values in rows:
+                for name in names - values.keys():
+                    values[name] = self._state(obj, states[name], as_of)
+
+        rows = [(o, _json(o)) for o in self.store.exec(select(typ), *_times(as_of))]
+        # A state is only worked out for every object if the query filters or sorts on it. Otherwise it is worked
+        # out just for the objects in the page, below
+        with_states(
+            rows,
+            states.keys()
+            & {c.path[0] for c in (*query.filters, *query.sort) if c.path},
+        )
+        rows = [
+            (obj, values)
+            for obj, values in rows
+            if all(
+                _meets(_at(values, f.path), f, _kind(columns, f.path))
+                for f in query.filters
+            )
+        ]
+        # Sorted first by the fields which identify them, so that the order is always the same and is one a person
+        # would expect. Then by each sort, the last first, as each sort keeps the order of the objects it finds
+        # equal. Nulls are put last
+        identity = [c.name for c in columns if c.identifies]
+        rows.sort(
+            key=lambda row: (
+                [str(row[1][name]) for name in identity],
+                str(row[0].object_id),
+            )
+        )
+        for sort in reversed(query.sort):
+            rows.sort(key=_sort_key(sort, columns), reverse=sort.descending)
+
+        page = rows[query.offset : query.offset + query.limit]
+        with_states(page, set(states))
+        records = self.store.read_records(
+            [o.object_id for o, _ in page], *_times(as_of)
+        )
+        return browse.Page(
+            rows=tuple(
+                browse.Row(
+                    object_id=str(obj.object_id),
+                    version=_version(records[obj.object_id]),
+                    values=values,
+                )
+                for obj, values in page
+            ),
+            total=len(rows),
+            as_of=as_of,
+        )
+
+    def read(self, object_id: str, as_of: AsOf = LATEST) -> browse.StoredObject:
+        record = self._record(object_id, as_of)
+        obj: Persistable = record._data
+        states = _states(type(obj))
+        return browse.StoredObject(
+            object_id=object_id,
+            version=_version(record),
+            values={
+                **_json(obj),
+                **{s.__name__: self._state(obj, s, as_of) for s in states},
+            },
+            type_name=TypeRegistry().registered_name(type(obj)),
+            timelines=tuple(s.__name__ for s in states),
+        )
+
+    def history(self, object_id: str) -> tuple[browse.Change, ...]:
+        parsed = self._record(object_id)._data.object_id
+        # Each store's versions, found by reading as of just before the version found last
+        records = []
+        for layer in _layers(self.store):
+            entry_time = dt.datetime.max
+            while record := layer.read_records([parsed], entry_time=entry_time).get(
+                parsed
+            ):
+                records.append(record)
+                entry_time = record._entry_time - dt.timedelta(microseconds=1)
+        records.sort(key=lambda r: r._entry_time, reverse=True)
+        versions = [(r, _json(r._data)) for r in records]
+        return tuple(
+            browse.Change(
+                object_id=object_id,
+                version=_version(record),
+                values=values,
+                changed=tuple(k for k in values if values[k] != before.get(k))
+                if before is not None
+                else (),
+            )
+            for (record, values), before in zip(
+                versions, [*(v for _, v in versions[1:]), None], strict=True
+            )
+        )
+
+    def timeline(
+        self, object_id: str, of: str, as_of: AsOf = LATEST
+    ) -> browse.Timeline:
+        subject: Persistable = self._record(object_id)._data
+        state = next((s for s in _states(type(subject)) if s.__name__ == of), None)
+        if state is None:
+            raise LookupError(f"{object_id} has no {of}")
+        stored = StoredTimeline(subject, state, self.store)
+        events, active = stored.events(*_times(as_of)), stored.active(*_times(as_of))
+        records = self.store.read_records([e.object_id for e in events])
+        counted = set(map(_id, active))
+        return browse.Timeline(
+            object_id=object_id,
+            of=of,
+            state=_state(active),
+            cancelled=any(isinstance(e, Cancelled) for e in active),
+            events=tuple(
+                browse.TimelineEvent(
+                    object_id=_id(e),
+                    number=e.number,
+                    kind=browse.EventKind(type(e).__name__.lower()),
+                    version=_version(records[e.object_id]),
+                    provisional=e.provisional,
+                    active=_id(e) in counted,
+                    state=e.state.as_json()
+                    if isinstance(e, Created | Amended)
+                    else None,
+                    paths=e.paths if isinstance(e, Removed) else (),
+                    deletes=e.deletes if isinstance(e, Deleted) else None,
+                )
+                for e in events
+            ),
+        )

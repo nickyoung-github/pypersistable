@@ -62,6 +62,17 @@ class PersistableStore:
         entry_time: dt.datetime = dt.datetime.max,
     ) -> list[T]: ...
 
+    def read_records(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> "dict[PersistableId, Any]":
+        """The latest record of each object, as of the times: the object (its _data), when it was written
+        (_entry_time), from when it applies (_effective_time), who wrote it (_user, _host) and whether it is deleted
+        (not _active). Unlike read, it finds deleted objects too."""
+        raise NotImplementedError(f"{self!r} does not give its records")
+
     @staticmethod
     def read_all(
         *reads: "Coroutine[Any, Any, Persistable]",

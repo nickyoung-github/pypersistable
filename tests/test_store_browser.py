@@ -1,0 +1,535 @@
+import datetime as dt
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from decimal import Decimal
+from enum import Enum
+from typing import Literal, TypedDict
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from pypersistable import (
+    DiscriminatedUnion,
+    FSStore,
+    Identifiable,
+    IdField,
+    Reference,
+    TypeRegistry,
+    UnionStore,
+    browse_service,
+)
+from pypersistable.browse import (
+    LATEST,
+    AsOf,
+    EventKind,
+    Filter,
+    Kind,
+    Op,
+    Query,
+    Sort,
+)
+from pypersistable.browse_service import create_app
+from pypersistable.events import Timelined
+from pypersistable.persistable_store import PersistableStore
+from pypersistable.persistable_store_base import PersistableStoreBase
+from pypersistable.sql_store import SQLStore
+from pypersistable.store_browser import StoreBrowser
+
+
+class BTier(Enum):
+    GOLD = "gold"
+    BASE = "base"
+
+
+@dataclass(frozen=True)
+class BContact:
+    email: str
+    phone: str | None = None
+
+
+@dataclass(frozen=True)
+class BAddress(Identifiable):
+    code: IdField[str]
+    city: str
+
+
+@dataclass(frozen=True)
+class BCompany(Identifiable):
+    name: IdField[str]
+
+
+@dataclass(frozen=True)
+class BCustomer(Identifiable):
+    name: IdField[str]
+    address: Reference[BAddress]
+    balance: Decimal
+    since: dt.date | None = None
+    tier: BTier = BTier.BASE
+    kind: Literal["person", "firm"] = "person"
+    contact: BContact = BContact(email="none")
+    tags: tuple[str, ...] = ()
+    scores: dict[str, int] = field(default_factory=dict)
+    employer: DiscriminatedUnion[BCompany, BAddress] | None = None
+    visits: int = 0
+    weight: float = 0.0
+    active: bool = True
+    seen: dt.datetime | None = None
+    opens: dt.time | None = None
+    pair: tuple[int, str] = (0, "")
+    nicknames: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class BUnregistered(Identifiable):
+    name: IdField[str]
+
+
+@dataclass(frozen=True)
+class BLoose(Identifiable):
+    name: IdField[str]
+    other: Reference[BUnregistered] | None = None
+
+
+class BCalendarState(TypedDict, total=False):
+    holidays: dict[dt.date, str]
+    name: str
+
+
+@dataclass(frozen=True)
+class BCalendar(Timelined[BCalendarState]):
+    name: IdField[str]
+
+
+for _typ in (BAddress, BCompany, BCustomer, BCalendar, BLoose):
+    TypeRegistry().register(_typ.__name__, _typ)
+
+LONDON, PARIS = (
+    BAddress(code="EC1", city="London"),
+    BAddress(code="75001", city="Paris"),
+)
+BOXING, CHRISTMAS = dt.date(2022, 12, 26), dt.date(2022, 12, 25)
+
+
+@pytest.fixture(params=["Parquet", "SQLite"])
+def layer(request, tmp_path) -> Iterator[Callable[[str], PersistableStoreBase]]:
+    engines = []
+
+    def make(name: str) -> PersistableStoreBase:
+        if request.param == "SQLite":
+            engines.append(create_engine(f"sqlite:///{tmp_path}/{name}.db"))
+            return SQLStore(engines[-1])
+        return FSStore(f"file://{tmp_path}/{name}")
+
+    yield make
+    for engine in engines:
+        engine.dispose()
+
+
+@pytest.fixture
+def store(layer) -> PersistableStore:
+    """Three customers in a back store, one of them changed in our own store in front of it. And a calendar"""
+    back = layer("back")
+    for name, balance, since, address in (
+        ("ann", "9", dt.date(2020, 1, 1), LONDON),
+        ("bob", "10", dt.date(2021, 1, 1), LONDON),
+        ("cat", "2.5", None, PARIS),
+    ):
+        BCustomer(
+            name=name, address=address, balance=Decimal(balance), since=since
+        ).write(back)
+    union = UnionStore(layer("front"), back)
+    BCustomer(
+        name="bob",
+        address=PARIS,
+        balance=Decimal(11),
+        tier=BTier.GOLD,
+        tags=("vip",),
+        contact=BContact(email="bob@example.com"),
+    ).write(union)
+    timeline = BCalendar(name="XLON").timeline(union)
+    timeline.create({"holidays": {BOXING: "Boxing Day"}})
+    return union
+
+
+@pytest.fixture
+def browser(store) -> StoreBrowser:
+    return StoreBrowser(store)
+
+
+def names(page) -> list[str]:
+    return [row.values["name"] for row in page.rows]
+
+
+def test_types_are_those_registered_but_the_librarys_own(browser):
+    types = {t.name: t for t in browser.types()}
+    assert {"BAddress", "BCustomer", "BCalendar"} <= types.keys()
+    assert not {"EventCreated", "EventTimeline", "BCalendarState"} & types.keys()
+    assert types["BCalendar"].states == ("BCalendarState",)
+    assert types["BCustomer"].states == ()
+
+
+def test_schema_describes_each_field(browser):
+    columns = {c.name: c for c in browser.schema("BCustomer").columns}
+    kinds = {name: c.type.kind for name, c in columns.items()}
+    assert kinds == {
+        "name": Kind.TEXT,
+        "address": Kind.REFERENCE,
+        "balance": Kind.DECIMAL,
+        "since": Kind.DATE,
+        "tier": Kind.TEXT,
+        "kind": Kind.TEXT,
+        "contact": Kind.STRUCT,
+        "tags": Kind.LIST,
+        "scores": Kind.MAP,
+        "employer": Kind.OTHER,
+        "visits": Kind.INTEGER,
+        "weight": Kind.NUMBER,
+        "active": Kind.BOOLEAN,
+        "seen": Kind.DATETIME,
+        "opens": Kind.TIME,
+        "pair": Kind.OTHER,
+        "nicknames": Kind.LIST,
+    }
+    assert columns["name"].identifies and not columns["balance"].identifies
+    assert columns["address"].type.refers_to == ("BAddress",)
+    assert columns["since"].type.optional and not columns["balance"].type.optional
+    assert [f.name for f in columns["contact"].type.fields] == ["email", "phone"]
+    assert columns["tags"].type.items == columns["name"].type
+    scores = columns["scores"].type
+    assert scores.keys and scores.items
+    assert (scores.keys.kind, scores.items.kind) == (Kind.TEXT, Kind.INTEGER)
+
+    with pytest.raises(LookupError, match="No type is registered as Nothing"):
+        browser.schema("Nothing")
+    # A reference to a type which is not registered does not say what it refers to
+    other = browser.schema("BLoose").columns[1].type
+    assert (other.kind, other.refers_to, other.optional) == (Kind.REFERENCE, (), True)
+
+
+def test_schema_of_a_timelined_type_has_a_column_for_each_state(browser):
+    schema = browser.schema("BCalendar")
+    assert schema.states == ("BCalendarState",)
+    name, state = schema.columns
+    assert name.identifies and not name.state
+    assert state.name == "BCalendarState" and state.state
+    assert state.type.kind is Kind.STRUCT
+    holidays = state.type.fields[0].type
+    assert holidays.keys and holidays.keys.kind is Kind.DATE
+
+
+def test_objects_are_as_they_currently_are(browser, store):
+    page = browser.objects("BCustomer")
+    assert page.total == 3 and sorted(names(page)) == ["ann", "bob", "cat"]
+    rows = {row.values["name"]: row for row in page.rows}
+    # Our own copy of bob is in front of the back store's
+    bob = rows["bob"]
+    assert Decimal(str(bob.values["balance"])) == 11
+    assert bob.values["tier"] == "gold" and bob.values["tags"] == ["vip"]
+    assert bob.values["contact"] == {"email": "bob@example.com", "phone": None}
+    assert bob.values["since"] is None and rows["ann"].values["since"] == "2020-01-01"
+    # A reference is the id of the object referred to
+    assert bob.values["address"] == str(PARIS.object_id)
+    assert bob.object_id == str(BCustomer.read(store, name="bob").object_id)
+    assert bob.version.user and bob.version.host and not bob.version.deleted
+    assert bob.version.entry_time == bob.version.effective_time
+    # The entry time is filled in, for reading further pages
+    assert page.as_of.entry_time and page.as_of.effective_time is None
+
+
+def test_objects_filtered_sorted_and_paged(browser):
+    def found(*filters: Filter, sort: tuple[Sort, ...] = (), **more) -> list[str]:
+        # By name, unless the test sorts: otherwise they are in order of id
+        sort = sort or (Sort(path=("name",)),)
+        return names(
+            browser.objects("BCustomer", Query(filters=filters, sort=sort, **more))
+        )
+
+    by_balance = (Sort(path=("balance",)),)
+    # Decimals sort as numbers, not as text
+    assert found(sort=by_balance) == ["cat", "ann", "bob"]
+    assert found(sort=(Sort(path=("balance",), descending=True),)) == [
+        "bob",
+        "ann",
+        "cat",
+    ]
+    # Nulls are last, either way
+    assert found(sort=(Sort(path=("since",)),))[0] == "ann"
+    assert found(sort=(Sort(path=("since",), descending=True),))[0] == "ann"
+    # By the first sort, then the second
+    assert found(
+        sort=(Sort(path=("tier",)), Sort(path=("name",), descending=True))
+    ) == [
+        "cat",
+        "ann",
+        "bob",
+    ]
+    assert found(sort=(Sort(path=("contact", "email")),))[0] == "bob"
+    # Nested values sort by their text, which at least puts equal ones together
+    assert found(sort=(Sort(path=("tags",)),))[0] == "bob"
+
+    assert found(Filter(path=("balance",), op=Op.GREATER, value="9")) == ["bob"]
+    assert found(Filter(path=("balance",), op=Op.GREATER_OR_EQUAL, value=9)) == [
+        "ann",
+        "bob",
+    ]
+    assert found(Filter(path=("balance",), op=Op.LESS, value="9.0")) == ["cat"]
+    assert found(Filter(path=("balance",), op=Op.LESS_OR_EQUAL, value="9.0")) == [
+        "ann",
+        "cat",
+    ]
+    assert found(Filter(path=("balance",), op=Op.EQUALS, value="2.50")) == ["cat"]
+    assert found(Filter(path=("name",), op=Op.NOT_EQUALS, value="ann")) == [
+        "bob",
+        "cat",
+    ]
+    assert found(Filter(path=("name",), op=Op.ONE_OF, value=["ann", "cat"])) == [
+        "ann",
+        "cat",
+    ]
+    assert found(Filter(path=("name",), op=Op.ONE_OF, value="ann")) == []
+    assert found(Filter(path=("name",), op=Op.CONTAINS, value="A")) == ["ann", "cat"]
+    assert found(Filter(path=("tags",), op=Op.CONTAINS, value="vip")) == ["bob"]
+    assert found(Filter(path=("visits",), op=Op.CONTAINS, value=0)) == []
+    assert found(Filter(path=("since",), op=Op.IS_NULL)) == ["bob", "cat"]
+    assert found(Filter(path=("since",), op=Op.LESS, value="2020-06-01")) == ["ann"]
+    assert found(Filter(path=("since",), op=Op.NOT_EQUALS, value="2020-01-01")) == [
+        "bob",
+        "cat",
+    ]
+    assert found(Filter(path=("contact", "email"), op=Op.CONTAINS, value="@")) == [
+        "bob"
+    ]
+    assert found(
+        Filter(path=("address",), op=Op.EQUALS, value=str(LONDON.object_id))
+    ) == ["ann"]
+    # Every filter must be met. Comparing things that cannot be compared finds nothing
+    assert found(
+        Filter(path=("name",), op=Op.NOT_EQUALS, value="ann"),
+        Filter(path=("tier",), op=Op.EQUALS, value="base"),
+    ) == ["cat"]
+    assert found(Filter(path=("name",), op=Op.LESS, value=3)) == []
+    assert found(Filter(path=("name", "nothing"), op=Op.IS_NULL)) == [
+        "ann",
+        "bob",
+        "cat",
+    ]
+
+    first = browser.objects("BCustomer", Query(sort=by_balance, limit=2))
+    assert (names(first), first.total) == (["cat", "ann"], 3)
+    rest = browser.objects(
+        "BCustomer", Query(sort=by_balance, limit=2, offset=2, as_of=first.as_of)
+    )
+    assert (names(rest), rest.total, rest.as_of) == (["bob"], 3, first.as_of)
+
+    with pytest.raises(NotImplementedError):
+        browser.objects("BCustomer", Query(deleted=True))
+
+
+def test_later_pages_are_as_of_the_first(browser, store):
+    first = browser.objects("BCustomer", Query(limit=1))
+    BCustomer(name="dan", address=LONDON, balance=Decimal(1)).write(store)
+    assert browser.objects("BCustomer").total == 4
+    assert browser.objects("BCustomer", Query(as_of=first.as_of)).total == 3
+
+
+def test_read_follows_a_reference(browser):
+    bob = browser.objects("BCustomer", Query(sort=(Sort(path=("name",)),))).rows[1]
+    address = browser.read(str(bob.values["address"]))
+    assert (address.type_name, address.timelines) == ("BAddress", ())
+    assert address.values == {"code": "75001", "city": "Paris"}
+    assert address.object_id == bob.values["address"]
+
+    for missing in ("BAddress/nothing", "Nothing/x", "nothing"):
+        with pytest.raises(LookupError, match=f"There is no object {missing}"):
+            browser.read(missing)
+    # As of before it was written, it is not there
+    before = AsOf(entry_time=address.version.entry_time - dt.timedelta(seconds=1))
+    with pytest.raises(LookupError):
+        browser.read(address.object_id, before)
+
+
+def test_history_is_every_version_newest_first(browser, store):
+    bob = BCustomer.read(store, name="bob")
+    object_id = str(bob.object_id)
+    bob.del_(store)
+    ours, deleted, theirs = (
+        browser.history(object_id)[1],
+        browser.history(object_id)[0],
+        browser.history(object_id)[2],
+    )
+    assert len(browser.history(object_id)) == 3
+    assert deleted.version.deleted and deleted.changed == ()
+    assert not ours.version.deleted and not theirs.version.deleted
+    assert deleted.version.entry_time > ours.version.entry_time
+    assert ours.version.entry_time > theirs.version.entry_time
+    # Ours changed these from the back store's version, which is the first and so changed nothing
+    assert set(ours.changed) == {
+        "address",
+        "balance",
+        "since",
+        "tier",
+        "contact",
+        "tags",
+    }
+    assert theirs.changed == ()
+    assert theirs.values["tier"] == "base" and ours.values["tier"] == "gold"
+    # As when reading from a UnionStore, the back store's copy is found once ours is deleted
+    assert browser.read(object_id).values["tier"] == "base"
+
+    # A deleted object can still be read: its version says that it is deleted. It is not listed
+    dan = BCustomer(name="dan", address=LONDON, balance=Decimal(1))
+    dan.write(store)
+    dan.del_(store)
+    assert browser.read(str(dan.object_id)).version.deleted
+    assert "dan" not in names(browser.objects("BCustomer"))
+
+    with pytest.raises(LookupError):
+        browser.history("BCustomer/nothing")
+
+
+def test_timelined_objects_show_their_states(browser, store):
+    calendar = BCalendar(name="XLON")
+    timeline = calendar.timeline(store)
+    amended = timeline.amend({"holidays": {CHRISTMAS: "Christmas Day"}, "name": "A"})
+    removed = timeline.remove(("holidays", CHRISTMAS))
+    BCalendar(name="XNYS").timeline(store).create({"name": "B"})
+    object_id = str(calendar.object_id)
+
+    state = {"holidays": {"2022-12-26": "Boxing Day"}, "name": "A"}
+    page = browser.objects("BCalendar", Query(sort=(Sort(path=("name",)),)))
+    assert [row.values for row in page.rows] == [
+        {"name": "XLON", "BCalendarState": state},
+        {"name": "XNYS", "BCalendarState": {"name": "B"}},
+    ]
+    # A query may filter and sort on what is in a state
+    by_state = Query(
+        filters=(Filter(path=("BCalendarState", "name"), op=Op.EQUALS, value="B"),),
+        sort=(Sort(path=("BCalendarState", "holidays", "2022-12-26")),),
+    )
+    assert names(browser.objects("BCalendar", by_state)) == ["XNYS"]
+
+    read = browser.read(object_id)
+    assert read.timelines == ("BCalendarState",)
+    assert read.values == {"name": "XLON", "BCalendarState": state}
+
+    found = browser.timeline(object_id, "BCalendarState")
+    assert (found.object_id, found.of, found.state, found.cancelled) == (
+        object_id,
+        "BCalendarState",
+        state,
+        False,
+    )
+    created, was_amended, was_removed = found.events
+    assert [e.kind for e in found.events] == [
+        EventKind.CREATED,
+        EventKind.AMENDED,
+        EventKind.REMOVED,
+    ]
+    assert [e.number for e in found.events] == [1, 2, 3]
+    assert created.state == {"holidays": {"2022-12-26": "Boxing Day"}}
+    assert was_amended.object_id == str(amended.object_id)
+    assert was_removed.paths == (("holidays", "2022-12-25"),)
+    assert all(e.active and e.version.user for e in found.events)
+
+    timeline.delete(removed)
+    cancel = timeline.cancel()
+    found = browser.timeline(object_id, "BCalendarState")
+    assert found.cancelled and found.state["holidays"].keys() == {  # pyright: ignore
+        "2022-12-25",
+        "2022-12-26",
+    }
+    assert [(e.kind, e.active) for e in found.events[2:]] == [
+        (EventKind.REMOVED, False),
+        (EventKind.DELETED, False),
+        (EventKind.CANCELLED, True),
+    ]
+    assert found.events[3].deletes == str(removed.object_id)
+    # As it was before the cancellation
+    entry_time = cancel.object_entry_time
+    assert entry_time
+    before = AsOf(entry_time=entry_time - dt.timedelta(microseconds=1))
+    assert not browser.timeline(object_id, "BCalendarState", before).cancelled
+    assert len(browser.timeline(object_id, "BCalendarState", before).events) == 4
+
+    with pytest.raises(LookupError, match="has no Nothing"):
+        browser.timeline(object_id, "Nothing")
+    with pytest.raises(LookupError):
+        browser.timeline(str(LONDON.object_id), "BCalendarState")
+
+
+def test_a_store_which_does_not_give_its_records(browser):
+    with pytest.raises(NotImplementedError, match="does not give its records"):
+        PersistableStore().read_records([LONDON.object_id])
+
+
+def test_service_answers_each_request(browser, tmp_path):
+    (tmp_path / "viewer").mkdir()
+    (tmp_path / "viewer" / "index.html").write_text("<p>The viewer</p>")
+    client = TestClient(create_app(browser, tmp_path / "viewer"))
+
+    types = client.get("/api/types").json()
+    assert {"name": "BCalendar", "states": ["BCalendarState"]} in types
+    schema = client.get("/api/types/BCustomer").json()
+    assert schema["columns"][0] == {
+        "name": "name",
+        "type": {
+            "kind": "text",
+            "optional": False,
+            "refers_to": [],
+            "fields": [],
+            "items": None,
+            "keys": None,
+        },
+        "identifies": True,
+        "state": False,
+        "queryable": True,
+    }
+
+    page = client.post("/api/types/BCustomer/objects").json()
+    assert page["total"] == 3
+    query = {
+        "filters": [{"path": ["tier"], "op": "equals", "value": "gold"}],
+        "sort": [{"path": ["name"], "descending": True}],
+        "as_of": page["as_of"],
+    }
+    page = client.post("/api/types/BCustomer/objects", json=query).json()
+    (bob,) = page["rows"]
+    assert bob["values"]["name"] == "bob" and bob["version"]["user"]
+
+    address = client.get("/api/object", params={"id": bob["values"]["address"]})
+    assert address.json()["values"]["city"] == "Paris"
+    as_of = {"id": bob["object_id"], "entry_time": "2000-01-01T00:00:00Z"}
+    assert client.get("/api/object", params=as_of).status_code == 404
+    history = client.get("/api/object/history", params={"id": bob["object_id"]})
+    assert [len(v["changed"]) for v in history.json()] == [6, 0]
+
+    calendar = client.post("/api/types/BCalendar/objects").json()["rows"][0]
+    params = {"id": calendar["object_id"], "of": "BCalendarState"}
+    timeline = client.get("/api/object/timeline", params=params).json()
+    assert timeline["state"] == calendar["values"]["BCalendarState"]
+    assert [e["kind"] for e in timeline["events"]] == ["created"]
+    params["effective_time"] = "2000-01-01T00:00:00Z"
+    assert client.get("/api/object/timeline", params=params).json()["events"] == []
+
+    missing = client.get("/api/types/Nothing")
+    assert (missing.status_code, missing.json()) == (
+        404,
+        {"detail": "No type is registered as Nothing"},
+    )
+    unsupported = client.post("/api/types/BCustomer/objects", json={"deleted": True})
+    assert unsupported.status_code == 501
+    assert client.get("/").text == "<p>The viewer</p>"
+    # The shapes are described, for a viewer's types to be generated from
+    assert "Page" in client.get("/openapi.json").json()["components"]["schemas"]
+
+
+def test_serve_runs_the_service_for_a_store(store, monkeypatch):
+    ran = {}
+    monkeypatch.setattr(
+        "uvicorn.run", lambda app, host, port: ran.update(app=app, at=(host, port))
+    )
+    browse_service.serve(store, port=8123)
+    assert ran["at"] == ("127.0.0.1", 8123)
+    assert TestClient(ran["app"]).get("/api/types").status_code == 200
+    assert LATEST == AsOf()

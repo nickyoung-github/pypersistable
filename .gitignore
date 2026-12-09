@@ -163,3 +163,7 @@ cython_debug/
 
 # setuptools-scm
 src/pypersistable/_version.py
+
+# The viewer app: its packages, and the description its types are generated from
+viewer/node_modules/
+viewer/openapi.json

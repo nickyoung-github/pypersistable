@@ -35,10 +35,13 @@ test = [
     "alembic>=1.13",
     "dataclass-native>=2.0.0",
     "deltalake>=1.7",
+    "fastapi>=0.115",
+    "httpx2",
     "psycopg[binary]>=3",
     "pytest",
     "pytest-cov",
     "sqlalchemy>=2",
+    "uvicorn>=0.30",
 ]
 sql = [
     "alembic>=1.13",
@@ -46,6 +49,11 @@ sql = [
 ]
 delta = [
     "deltalake>=1.7",
+]
+# The web service for viewers of a store: see browse_service
+viewer = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
 ]
 # The file system of fsspec's for S3
 s3 = [
@@ -75,7 +83,7 @@ dev = [
 
 [tool.ruff.lint.flake8-bugbear]
 # Which cannot be changed, so may be a default
-extend-immutable-calls = ["pydantic_addons.frozendict"]
+extend-immutable-calls = ["pydantic_addons.frozendict", "pypersistable.browse.Query"]
 
 [tool.pyright]
 include = ["src", "tests", "examples"]

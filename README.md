@@ -494,6 +494,28 @@ Note:
   class loses track of its events
 - `state()` raises if the events do not add up to a valid state, e.g. a state with a required key and no events
 
+### Viewer
+A store can be browsed in a web browser. The viewer shows a table for each type, with each object as it currently
+is, the history of an object's versions, and the events of a `Timelined` object. Double-click a reference to go to
+the object it refers to.
+
+Install `pypersistable[viewer]` and run the service from a script that has imported your classes:
+
+```python
+from pypersistable.browse_service import serve
+
+serve(store)  # At http://127.0.0.1:8000, until interrupted
+```
+
+The app itself is in [viewer](viewer) (see its README to build and run it), and
+[examples/example-viewer.py](examples/example-viewer.py) runs the service over a small store to try it with.
+
+Note:
+- The service reads through the store, so it needs the classes of the objects to be registered
+- Every registered type is listed, whether or not the store has objects of it
+- Each page of a table is made by reading every object of the type, so it suits thousands of objects, not millions
+- It only reads. Deleted objects are not listed, though their history can be seen
+
 ### Schema evolution
 Fields may be added to a type, with defaults, which apply when reading objects written before they were added.
 Changing a field's type is not supported, nor is removing (or renaming) a field: writing a type which lacks a field
