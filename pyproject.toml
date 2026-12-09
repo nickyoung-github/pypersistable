@@ -33,7 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "alembic>=1.13",
-    "dataclass-native",
+    "dataclass-native>=2.0.0",
     "deltalake>=1.7",
     "psycopg[binary]>=3",
     "pytest",
@@ -53,7 +53,7 @@ s3 = [
 ]
 # Classes which hold their own objects in Arrow tables, as dataclass-native's do, are stored by them
 native = [
-    "dataclass-native",
+    "dataclass-native>=2.0.0",
 ]
 
 [project.urls]
@@ -65,10 +65,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools_scm]
 version_file = "src/pypersistable/_version.py"
-
-# Until it is released: dataclass-native with the methods of HeldInArrow, and with frozendict fields
-[tool.uv.sources]
-dataclass-native = { git = "https://github.com/nickyoung-github/dataclass-native", rev = "a40002a6a8f1c204bea67081ac85e6075f8d5ffc" }
 
 [dependency-groups]
 dev = [

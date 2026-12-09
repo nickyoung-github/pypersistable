@@ -387,11 +387,15 @@ wheels = [
 
 [[package]]
 name = "dataclass-native"
-version = "1.4.1.dev10+ga40002a6a"
-source = { git = "https://github.com/nickyoung-github/dataclass-native?rev=a40002a6a8f1c204bea67081ac85e6075f8d5ffc#a40002a6a8f1c204bea67081ac85e6075f8d5ffc" }
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jinja2" },
     { name = "pydantic-addons" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/93/64/cfd14c7e93e237303b31b3e885bca4457a4152af3aefb532844acff6d622/dataclass_native-2.0.0.tar.gz", hash = "sha256:727c7f92902a13c3651126845a12a46fb8859328b9f5a6078933fa04add6c518", size = 375845, upload-time = "2026-12-09T01:06:19.937Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/8c/382b254781bdffc168947bdc2d3591b2063ef527c664250a5350aae985b7/dataclass_native-2.0.0-py3-none-any.whl", hash = "sha256:f6ec5dbb277b6752e5b4b2a7e621e37bac053ddf6556816f7d6eaf556d37a80f", size = 207962, upload-time = "2026-12-09T01:06:18.711Z" },
 ]
 
 [[package]]
@@ -1283,8 +1287,8 @@ dev = [
 requires-dist = [
     { name = "alembic", marker = "extra == 'sql'", specifier = ">=1.13" },
     { name = "alembic", marker = "extra == 'test'", specifier = ">=1.13" },
-    { name = "dataclass-native", marker = "extra == 'native'", git = "https://github.com/nickyoung-github/dataclass-native?rev=a40002a6a8f1c204bea67081ac85e6075f8d5ffc" },
-    { name = "dataclass-native", marker = "extra == 'test'", git = "https://github.com/nickyoung-github/dataclass-native?rev=a40002a6a8f1c204bea67081ac85e6075f8d5ffc" },
+    { name = "dataclass-native", marker = "extra == 'native'", specifier = ">=2.0.0" },
+    { name = "dataclass-native", marker = "extra == 'test'", specifier = ">=2.0.0" },
     { name = "deltalake", marker = "extra == 'delta'", specifier = ">=1.7" },
     { name = "deltalake", marker = "extra == 'test'", specifier = ">=1.7" },
     { name = "duckdb" },
