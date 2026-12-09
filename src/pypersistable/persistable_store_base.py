@@ -279,6 +279,7 @@ class PersistableStoreBase(PersistableStore):
                 for text, record in zip(of_type, records, strict=True):
                     ret[text] = record
                     record._data._set_object_entry_time(record._entry_time)
+                    record._data._set_object_effective_time(record._effective_time)
                     resolver.resolved.setdefault(ids[text], record._data)
 
         return {text: ret[text] for text in requested if text in ret}
@@ -411,8 +412,8 @@ class PersistableStoreBase(PersistableStore):
         types = {i: type(objs[0]) for i, objs in instances.items()}
         self._check_types(set(types.values()))
 
-        # Versions of the objects written or found unchanged
-        versions: dict[str, dt.datetime] = {}
+        # Versions of the objects written or found unchanged: their entry and effective times
+        versions: dict[str, tuple[dt.datetime, dt.datetime]] = {}
         conflicts: list[str] = []
         # The ids already worked out, of the objects the current versions are given
         collector.referrer = None
@@ -431,7 +432,7 @@ class PersistableStoreBase(PersistableStore):
                 and _same(self.__dump(i, stored._data, metadata, context), records[i])
             ):
                 del records[i]
-                versions[i] = stored._entry_time
+                versions[i] = stored._entry_time, stored._effective_time
             else:
                 if conflict := self.__conflict(i, instances[i], stored):
                     conflicts.append(conflict)
@@ -453,10 +454,12 @@ class PersistableStoreBase(PersistableStore):
                 {} if force_overwrite else expected,
             )
 
-        versions.update(dict.fromkeys(records, entry_time))
-        for object_id, version in versions.items():
+        written = entry_time, metadata["_effective_time"]
+        versions.update(dict.fromkeys(records, written))
+        for object_id, (entered, effective) in versions.items():
             for obj in instances[object_id]:
-                obj._set_object_entry_time(version)
+                obj._set_object_entry_time(entered)
+                obj._set_object_effective_time(effective)
 
     def delete(
         self,
@@ -513,6 +516,7 @@ class PersistableStoreBase(PersistableStore):
             for object_id in current:
                 for obj in instances[object_id]:
                     obj._set_object_entry_time(entry_time)
+                    obj._set_object_effective_time(metadata["_effective_time"])
 
 
 def _batches(

@@ -311,13 +311,20 @@ def test_cancelled(store):
     assert timeline.state() == {"terms": {"price": 98.6}}
 
 
-def test_as_it_was_at_a_time(store):
+def test_as_of_an_effective_time(store):
     timeline = DEAL.timeline(store)
-    created = timeline.create({"terms": {"price": 98.5}}, now=on(1))
-    amended = timeline.amend({"terms": {"price": 98.6}}, now=on(2))
-    timeline.delete(amended, now=on(3))
-    cancel = timeline.cancel(now=on(4))
-    assert (created.at, amended.at) == (on(1), on(2))
+    created = timeline.create({"terms": {"price": 98.5}}, effective_time=on(1))
+    amended = timeline.amend({"terms": {"price": 98.6}}, effective_time=on(2))
+    timeline.delete(amended, effective_time=on(3))
+    cancel = timeline.cancel(effective_time=on(4))
+    # The effective time is on the event as written, and as read back
+    assert (created.object_effective_time, amended.object_effective_time) == (
+        on(1),
+        on(2),
+    )
+    assert [e.object_effective_time for e in timeline.events()[:2]] == [on(1), on(2)]
+    # The subject is written with the first event, so it takes effect when that does
+    assert EDeal.read(store, deal_id=DEAL.deal_id, effective_time=on(1)) == DEAL
 
     assert timeline.state(on(1)) == timeline.state(on(3)) == {"terms": {"price": 98.5}}
     assert timeline.state(on(2)) == {"terms": {"price": 98.6}}
@@ -325,10 +332,30 @@ def test_as_it_was_at_a_time(store):
     assert timeline.active(on(2)) == [created, amended]
     assert not timeline.cancelled(on(3)) and timeline.cancelled(on(4))
 
-    # An event written with a clock that is behind is still timestamped after the events before it
-    late = timeline.delete(cancel, now=on(1))
-    assert late.at == on(4) + dt.timedelta(microseconds=1)
-    assert timeline.cancelled(on(4)) and not timeline.cancelled()
+    # A backdated event is left out of reads as of before it takes effect. From then on it is applied where it
+    # was written, after the events written before it, whatever their effective times
+    timeline.delete(cancel, effective_time=on(2))
+    assert not timeline.cancelled(on(4)) and not timeline.cancelled()
+    timeline.amend({"terms": {"price": 99.0}}, effective_time=on(1, 12))
+    assert timeline.state(on(1)) == {"terms": {"price": 98.5}}
+    assert timeline.state(on(2)) == timeline.state() == {"terms": {"price": 99.0}}
+
+
+def test_as_we_knew_it_at_an_entry_time(store):
+    timeline = DEAL.timeline(store)
+    created = timeline.create({"terms": {"price": 98.5}})
+    amended = timeline.amend({"terms": {"price": 98.6}}, effective_time=on(1))
+    knew = created.object_entry_time
+    assert knew and amended.object_entry_time and amended.object_entry_time > knew
+    # Without an effective time given, an event takes effect when it is written
+    assert created.object_effective_time == knew
+
+    assert timeline.events(entry_time=knew) == [created]
+    assert timeline.state(entry_time=knew) == {"terms": {"price": 98.5}}
+    assert timeline.events(entry_time=knew - dt.timedelta(microseconds=1)) == []
+    # Both times together: only the amendment was in effect by then, and we did not yet know of it
+    assert timeline.events(on(1)) == [amended]
+    assert timeline.events(on(1), knew) == []
 
 
 def test_each_state_has_its_timeline(store):
@@ -376,12 +403,12 @@ def test_a_writer_who_has_not_read_the_latest_is_refused(store):
     assert written
     late._set_object_entry_time(written)
     with pytest.raises(WriteConflictError, match="since the version written at"):
-        store.write([Cancelled(timeline=late, number=2, at=on(1))])
+        store.write([Cancelled(timeline=late, number=2)])
     # ...and one who read it before it was created at all
     first = replace(read, last="theirs")
     first._set_object_entry_time(dt.datetime.min.replace(tzinfo=UTC))
     with pytest.raises(WriteConflictError, match="since the version written at"):
-        store.write([Cancelled(timeline=first, number=1, at=on(1))])
+        store.write([Cancelled(timeline=first, number=1)])
     assert timeline.events() == [created, amended]
 
 
@@ -478,6 +505,23 @@ def test_provisional_gives_way_whatever_its_number(theirs, ours):
     kept = ours.amend({"name": "d"}, provisional=True)
     theirs.cancel()
     assert kept in ours.active() and ours.cancelled()
+
+
+def test_provisional_as_of_a_time_before_the_last_event_it_saw(theirs, ours):
+    start = dt.datetime.now(UTC)
+
+    def day(days: int) -> dt.datetime:
+        return start + dt.timedelta(days=days)
+
+    # Our provisional event is written having seen all of theirs, and takes effect before the last of them
+    named = theirs.amend({"name": "London"}, effective_time=day(1))
+    theirs.amend({"holidays": {EASTER: "Easter"}}, effective_time=day(5))
+    expected = ours.amend({"name": "Ours"}, provisional=True, effective_time=day(2))
+    # As of day 3 the last event our writer saw is not yet in effect. Ours still stands over those it had seen
+    assert ours.active(day(3))[-2:] == [named, expected]
+    # ...and gives way to one it had not seen, once that is in effect
+    theirs.amend({"name": "XLON"}, effective_time=day(3))
+    assert expected in ours.active(day(2)) and expected not in ours.active(day(3))
 
 
 def test_of_unions_of_unions(layer, theirs, union):

@@ -346,10 +346,13 @@ methods to read the latest version as of those times:
 Dog.read(store, name="Cerberus", entry_time=dt.datetime(2026, 1, 1, tzinfo=dt.UTC))
 ```
 
+Each object read or written records both times of its persisted version, as `object_effective_time` and
+`object_entry_time`.
+
 An object read as of an earlier `entry_time` is out of date if it has since been rewritten, so writing it back
 raises a `WriteConflictError` (see [Overwriting](#overwriting)).
 
-An object can also specify an `entry_time` while being written. This allows you to update an object as of a a given
+An object can also specify an `effective_time` while being written. This allows you to update an object as of a given
 time but still allow you to see what would have been observed at the original time of writing, for example, if you
 wish to back-date a change to an order.
 
@@ -424,7 +427,18 @@ To read a timeline:
 - `events()` is every event, and `active()` those that count towards the state, in the order they are applied
 - `cancelled()` says whether it has been cancelled
 
-Each takes a time, `at`, to read the timeline as it was then.
+Each takes an `effective_time` and an `entry_time` to read the timeline as of the past. They mean the same as when
+reading any object from a store (see [Bitemporality](#bitemporality)):
+
+```python
+ours.state(effective_time=friday)  # Without the events that take effect after Friday
+ours.state(entry_time=monday)  # As we knew it on Monday
+```
+
+The methods that add an event take an `effective_time` too, which defaults to the time the event is written. It only
+decides which reads find the event. Events are always applied in the order they were written, so a backdated event
+does not jump ahead of the events written before it. An event's two times are its `object_effective_time` and
+`object_entry_time`.
 
 An object can have several kinds of state, each with its own timeline. `timeline(store)` is the first one's, and
 `timeline[PositionState](store)` picks another:

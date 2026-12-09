@@ -408,6 +408,23 @@ def test_object_entry_time(store):
     assert node.object_entry_time == written
 
 
+def test_object_effective_time(store):
+    node = Node(name="a")
+    assert node.object_effective_time is None
+
+    node.write(store)  # With no effective time given, it is the entry time
+    assert node.object_effective_time == node.object_entry_time is not None
+
+    effective = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+    early = Node(name="b")
+    early.write(store, effective_time=effective)
+    assert early.object_effective_time == effective != early.object_entry_time
+    assert Node.read(store, name="b").object_effective_time == effective
+
+    early.del_(store, effective_time=effective + dt.timedelta(days=1))
+    assert early.object_effective_time == effective + dt.timedelta(days=1)
+
+
 def test_stale_write_raises(store):
     Node(name="a").write(store)
     mine, theirs = Node.read(store, name="a"), Node.read(store, name="a")

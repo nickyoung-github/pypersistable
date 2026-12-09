@@ -56,16 +56,16 @@ class Deal(Timelined[DealState, PositionState, FeedState]):
 TypeRegistry().register("Deal", Deal)
 
 
-def feed(deal: Deal, store: PersistableStore, system: str, now: dt.datetime):
+def feed(deal: Deal, store: PersistableStore, system: str, effective_time: dt.datetime):
     """Sends the deal's terms to a system if they have changed since last sent, and records that it did"""
     feeds = deal.timeline[FeedState](store)
     latest = deal.timeline(store).active()[-1].number
     if feeds.state().get("fed", {}).get(system) != latest:
         fed: FeedState = {"fed": {system: latest}}
         if feeds.events():
-            feeds.amend(fed, now=now)
+            feeds.amend(fed, effective_time=effective_time)
         else:
-            feeds.create(fed, now=now)
+            feeds.create(fed, effective_time=effective_time)
         print(f"  fed to {system}, as of event {latest}")
 
 
@@ -97,13 +97,13 @@ def main():
                 "terms": {"price": 98.5, "settles": dt.date(2023, 1, 12)},
                 "references": {"ISIN": "US369604BQ57"},
             },
-            now=on(10, 1),
+            effective_time=on(10, 1),
         )
-        positions.create({"positions": {"RATES": 10e6}}, now=on(10, 1))
+        positions.create({"positions": {"RATES": 10e6}}, effective_time=on(10, 1))
         show("10 January: bought 10MM at 98.5", deal, desk)
         feed(deal, desk, "settlement", on(10, 1, 10))
 
-        amended = terms.amend({"terms": {"price": 98.6}}, now=on(10, 1, 11))
+        amended = terms.amend({"terms": {"price": 98.6}}, effective_time=on(10, 1, 11))
         show(
             "...the client says 98.6, so we amend, and the deal needs sending again",
             deal,
@@ -111,7 +111,7 @@ def main():
         )
         feed(deal, desk, "settlement", on(10, 1, 12))
 
-        terms.delete(amended, now=on(11, 1))
+        terms.delete(amended, effective_time=on(11, 1))
         show(
             "11 January: the client says 98.5 after all, so we delete the amendment",
             deal,
@@ -121,11 +121,16 @@ def main():
         feed(deal, desk, "settlement", on(11, 1, 11))  # Nothing to feed
         print("\n   The history of its terms:")
         for event in terms.events():
-            print(f"     {event.number} {event.at:%d %b %H:%M}: {type(event).__name__}")
+            effective = event.object_effective_time
+            print(
+                f"     {event.number} {effective:%d %b %H:%M}: {type(event).__name__}"
+            )
 
         # --- The positions: each event restates all of them
         positions.create(
-            {"positions": {"RATES": 6e6, "CREDIT": 4e6}}, restate=True, now=on(15, 3)
+            {"positions": {"RATES": 6e6, "CREDIT": 4e6}},
+            restate=True,
+            effective_time=on(15, 3),
         )
         show(
             "15 March: 4MM moves to another book, so the positions are restated",
@@ -139,7 +144,7 @@ def main():
             {"positions": {"RATES": 11e6, "CREDIT": 4e6}},
             restate=True,
             provisional=True,
-            now=on(20, 3),
+            effective_time=on(20, 3),
         )
         show(
             "20 March: we expect an upsize to 15MM and record it in our own store",
@@ -148,7 +153,9 @@ def main():
         )
         show("...the desk's store does not show it", deal, desk)
         positions.create(
-            {"positions": {"RATES": 8e6, "CREDIT": 4e6}}, restate=True, now=on(21, 3)
+            {"positions": {"RATES": 8e6, "CREDIT": 4e6}},
+            restate=True,
+            effective_time=on(21, 3),
         )
         show(
             "21 March: the desk books 12MM. Ours was provisional, so it gives way",
@@ -157,9 +164,9 @@ def main():
         )
 
         # --- Cancel the deal, then delete the cancellation
-        cancel = terms.cancel(now=on(1, 4))
+        cancel = terms.cancel(effective_time=on(1, 4))
         show("1 April: the deal is cancelled. Its terms are unchanged", deal, desk)
-        terms.delete(cancel, now=on(2, 4))
+        terms.delete(cancel, effective_time=on(2, 4))
         show("2 April: that was a mistake, so the cancellation is deleted", deal, desk)
 
 
