@@ -36,6 +36,7 @@ export const SCHEMAS: Record<string, TypeSchema> = {
       column("address", type("reference", { refers_to: ["Address"] })),
       column("balance", type("decimal")),
       column("tags", type("list", { items: type("text") })),
+      column("active", type("boolean")),
     ],
   },
   Address: { name: "Address", states: [], columns: [column("city", type("text"), { identifies: true })] },
@@ -50,8 +51,8 @@ export const SCHEMAS: Record<string, TypeSchema> = {
 };
 export const ROWS: Record<string, Row[]> = {
   Customer: [
-    { object_id: "Customer/ann", version: VERSION, values: { name: "Ann", address: "Address/london", balance: "9.50", tags: ["vip"] } },
-    { object_id: "Customer/bob", version: VERSION, values: { name: "Bob", address: "Address/paris", balance: "11.00", tags: [] } },
+    { object_id: "Customer/ann", version: VERSION, values: { name: "Ann", address: "Address/london", balance: "9.50", tags: ["vip"], active: true } },
+    { object_id: "Customer/bob", version: VERSION, values: { name: "Bob", address: "Address/paris", balance: "11.00", tags: [], active: false } },
   ],
   Address: [
     { object_id: "Address/london", version: VERSION, values: { city: "London" } },

@@ -18,7 +18,9 @@ from pyrsistable import (
     UnknownObjectError,
     UnsupportedTypeError,
     WriteConflictError,
+    sql_store,
 )
+from pyrsistable.query import select
 from pyrsistable.sql_store import SQLStore, _sql_type
 
 
@@ -57,6 +59,38 @@ class LongNamedB(Identifiable):
     name: IdField[str]
 
 
+@dataclass(frozen=True, kw_only=True)
+class SqlWords(Identifiable):
+    """Its fields are named with words of SQL, some of which sqlalchemy does not know to quote"""
+
+    name: IdField[str]
+    nothing: int = 0
+    window: int = 0
+    filter: str = ""
+    returning: int = 0
+
+
+@dataclass(kw_only=True)
+class Numbered(Identifiable):
+    # Mutable, so that one read can be changed and is then checked against the version read
+    number: IdField[int]
+    size: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class LongestNamed(Identifiable):
+    name: IdField[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class TooLongNamed(Identifiable):
+    name: IdField[str]
+
+
+registry.register("SqlWords", SqlWords)
+registry.register("Numbered", Numbered)
+registry.register("N" * 126, LongestNamed)
+registry.register("N" * 127, TooLongNamed)
 registry.register("NoneNotDefault", NoneNotDefault)
 registry.register("Clashing", Clashing)
 registry.register("NoArrowTypes", NoArrowTypes)
@@ -173,6 +207,55 @@ def test_long_table_names(tmp_path):
     store.write([a, b])
     assert store.read([a.object_id, b.object_id]) == {a.object_id: a, b.object_id: b}
     engine.dispose()
+
+
+def test_a_name_too_long_for_ids_to_be_keys_raises(store):
+    longest = LongestNamed(name="x")
+    longest.write(store)
+    assert len(str(longest.object_id)) == 255
+    assert LongestNamed.read(store, name="x") == longest
+
+    with pytest.raises(ValueError, match="a name of more than 126 characters"):
+        TooLongNamed(name="x").write(store)
+
+
+def test_fields_named_with_words_of_sql(store):
+    words = SqlWords(name="n", nothing=3, window=4, filter="f", returning=5)
+    words.write(store)
+    assert SqlWords.read(store, name="n") == words
+    found = store.exec(
+        select(SqlWords).where(lambda w: (w.nothing == 3) & (w.window > 1))
+    )
+    assert found == [words]
+
+
+def test_more_ids_than_a_statement_takes(make_store, monkeypatch):
+    """A database takes only so many parameters, so ids are given to it a few at a time"""
+    monkeypatch.setattr(sql_store, "_MOST_IDS", 2)
+    store, other = make_store(), make_store()
+    numbered = [Numbered(number=n) for n in range(5)]
+    ids = [n.object_id for n in numbered]
+
+    store.write(numbered)
+    read = store.read(ids)
+    assert read == dict(zip(ids, numbered, strict=True))
+    # Each checked against the version read
+    for n in read.values():
+        n.size = 1
+    store.write(read.values())
+    # And unchecked, not having been read
+    store.write([Numbered(number=n, size=2) for n in range(5)])
+    mine = store.read(ids)
+    assert {n.size for n in mine.values()} == {2}
+
+    # One written by another, in the last of the statements, is still found
+    for n in mine.values():
+        n.size = 4
+    theirs = Numbered(number=4, size=3)
+    concurrently(store, monkeypatch, lambda: theirs.write(other))
+    with pytest.raises(WriteConflictError, match="Numbered/.* was written at"):
+        store.write(mine.values())
+    assert sorted(n.size for n in store.read(ids).values()) == [2, 2, 2, 2, 3]
 
 
 def test_repr():

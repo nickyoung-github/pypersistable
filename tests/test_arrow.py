@@ -1,4 +1,5 @@
 import datetime as dt
+import typing
 from dataclasses import dataclass
 from decimal import Decimal
 from ipaddress import IPv4Address
@@ -309,6 +310,20 @@ def test_python_values_are_as_to_pylist():
     twice = pa.MapArray.from_arrays([0, 2], ["a", "a"], [1, 2])
     with pytest.raises(KeyError, match="duplicate keys"):
         python_values(twice)
+
+
+def test_types_which_say_too_little_raise():
+    converter = ArrowConverter()
+    with pytest.raises(UnsupportedTypeError, match="say what its keys and values are"):
+        converter.arrow_type(typing.Dict)  # noqa: UP006
+
+    @dataclass
+    class Empty:
+        pass
+
+    # Which Parquet cannot hold
+    with pytest.raises(UnsupportedTypeError, match="Empty'>: it has no fields"):
+        converter.arrow_type(Empty)
 
 
 def test_arrow_schema_of_non_struct_raises():

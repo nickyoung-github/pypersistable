@@ -384,7 +384,8 @@ The objects found are in no particular order.
 
 A value compared with a field must be of the field's type, or something pydantic converts to it, as it converts
 `"2026-01-02"` to a date. Otherwise a `TypeError` is raised. The value need not meet the field's constraints, such
-as `Field(ge=0)`.
+as `Field(ge=0)`. A reference is compared with an object it may refer to, or with that object's id. Anything else
+raises a `TypeError` too.
 
 A field may hold an object of any of several classes: a `DiscriminatedUnion`, or a `Reference` to a union. Its
 column has the fields of them all. A field that only some of the classes have is null for the others, and a field
@@ -729,7 +730,8 @@ store = SQLStore(
 ```
 
 - Each type has a table, created on its first write. It is named by the type's registered name, shortened with a
-  hash if the name is too long for the database
+  hash if the name is too long for the database. A registered name of more than 126 characters raises a
+  `ValueError`, as the ids of the type's objects would be too long to be keys
 - The table's columns are the record fields, a column for each field of the type, and `_nulls`, which lists the
   fields that are `None`. Its primary key is `_object_id` and `_entry_time`
 - Column types come from the fields' Arrow types, as for Parquet, and `SQLStore` also takes an `arrow_converter`.

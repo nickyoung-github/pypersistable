@@ -34,8 +34,8 @@ test("choosing a type shows its objects, each as a row", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Customer/ }));
   await screen.findByText("Ann");
   expect(cells()).toEqual([
-    ["Ann", "Address/london", "9.5", "vip"],
-    ["Bob", "Address/paris", "11", ""],
+    ["Ann", "Address/london", "9.5", "vip", "true"],
+    ["Bob", "Address/paris", "11", "", "false"],
   ]);
   expect(screen.getByText("2 of 2 objects")).toBeTruthy();
   expect(window.location.hash).toBe("#/Customer");
@@ -61,6 +61,35 @@ test("sorting and filtering are asked of the explorer", async () => {
   );
   fireEvent.click(screen.getByRole("button", { name: "Remove filter" }));
   await waitFor(() => expect(explorer.queries.at(-1)?.filters).toEqual([]));
+});
+
+test("a filter may be one of several values, and true or false is chosen", async () => {
+  const explorer = open("#/Customer");
+  await screen.findByText("Ann");
+  const add = () => fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
+  const choose = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  choose("Comparison", "one_of");
+  choose("Value", "Ann, Bob");
+  add();
+  const names = { path: ["name"], op: "one_of", value: ["Ann", "Bob"] };
+  await waitFor(() => expect(explorer.queries.at(-1)?.filters).toEqual([names]));
+  expect(screen.getByText(/name is one of Ann, Bob/)).toBeTruthy();
+
+  // True, until false is chosen: not whatever was typed for another column
+  choose("Column", "active");
+  choose("Comparison", "equals");
+  expect(screen.getByLabelText("Value").tagName).toBe("SELECT");
+  add();
+  choose("Value", "false");
+  add();
+  await waitFor(() =>
+    expect(explorer.queries.at(-1)?.filters).toEqual([
+      names,
+      { path: ["active"], op: "equals", value: true },
+      { path: ["active"], op: "equals", value: false },
+    ]),
+  );
 });
 
 test("a click on a row shows the object beside the table", async () => {

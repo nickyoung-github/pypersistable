@@ -9,17 +9,21 @@ const OPS: [Op, string][] = [
   ["less_or_equal", "≤"],
   ["greater", ">"],
   ["greater_or_equal", "≥"],
+  ["one_of", "is one of"],
   ["is_null", "is empty"],
 ];
 const label = (op: Op) => OPS.find(([id]) => id === op)?.[1] ?? op;
 
-/** A number or true/false typed into the box is compared as one, and anything else as text */
-function typed(text: string, column?: Column) {
-  if (column?.type.kind === "boolean") return text.toLowerCase() === "true";
-  if (column && ["integer", "number"].includes(column.type.kind) && text.trim() && !Number.isNaN(Number(text)))
+/** A number typed into the box is compared as one, true or false chosen as that, and anything else as text */
+function typed(text: string, column: Column) {
+  if (column.type.kind === "boolean") return text === "true";
+  if (["integer", "number"].includes(column.type.kind) && text.trim() && !Number.isNaN(Number(text)))
     return Number(text);
   return text;
 }
+
+/** What a filter compares with, as its chip shows it */
+const shown = (value: Filter["value"]) => (Array.isArray(value) ? value.join(", ") : String(value));
 
 interface FilterBarProps {
   columns: Column[];
@@ -34,9 +38,18 @@ export function FilterBar({ columns, filters, onChange }: FilterBarProps) {
   const [op, setOp] = useState<Op>("contains");
   const [text, setText] = useState("");
   const column = queryable.find((c) => c.name === name) ?? queryable[0];
+  // Chosen, where typed text could be neither: which would otherwise be taken for false
+  const boolean = column?.type.kind === "boolean";
+  const given = boolean && text !== "false" ? "true" : text;
   const add = () => {
-    if (!column || (op !== "is_null" && !text)) return;
-    onChange([...filters, { path: [column.name], op, value: op === "is_null" ? null : typed(text, column) }]);
+    if (!column || (op !== "is_null" && !given)) return;
+    const value =
+      op === "is_null"
+        ? null
+        : op === "one_of"
+          ? given.split(",").map((each) => typed(each.trim(), column))
+          : typed(given, column);
+    onChange([...filters, { path: [column.name], op, value }]);
     setText("");
   };
   return (
@@ -50,7 +63,7 @@ export function FilterBar({ columns, filters, onChange }: FilterBarProps) {
     >
       {filters.map((filter, index) => (
         <span key={index} className="chip">
-          {filter.path.join(" › ")} {label(filter.op)} {filter.op === "is_null" ? "" : String(filter.value)}
+          {filter.path.join(" › ")} {label(filter.op)} {filter.op === "is_null" ? "" : shown(filter.value)}
           <button
             type="button"
             className="plain"
@@ -73,9 +86,20 @@ export function FilterBar({ columns, filters, onChange }: FilterBarProps) {
           </option>
         ))}
       </select>
-      {op !== "is_null" && (
-        <input aria-label="Value" placeholder="value" value={text} onChange={(event) => setText(event.target.value)} />
-      )}
+      {op !== "is_null" &&
+        (boolean ? (
+          <select aria-label="Value" value={given} onChange={(event) => setText(event.target.value)}>
+            <option>true</option>
+            <option>false</option>
+          </select>
+        ) : (
+          <input
+            aria-label="Value"
+            placeholder={op === "one_of" ? "values, with commas between" : "value"}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+          />
+        ))}
       <button type="submit">Add filter</button>
     </form>
   );
