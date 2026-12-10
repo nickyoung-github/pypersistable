@@ -47,6 +47,7 @@ class UnionStore(PersistableStore):
     ) -> dict[PersistableId, Any]:
         # As read: the copy nearest the front which is not deleted. If every copy is deleted, the one nearest the front
         found: dict[PersistableId, Any] = {}
+        object_ids = list(object_ids)  # Gone through once for each store
         for layer in self.layers:
             for object_id, record in layer.read_records(
                 object_ids, effective_time, entry_time
@@ -55,6 +56,24 @@ class UnionStore(PersistableStore):
                     record._active and not found[object_id]._active
                 ):
                     found[object_id] = record
+        return found
+
+    def read_versions(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> dict[PersistableId, list[Any]]:
+        # Those of every store, in the order they were written in
+        found: dict[PersistableId, list[Any]] = {}
+        object_ids = list(object_ids)
+        for layer in self.layers:
+            for object_id, versions in layer.read_versions(
+                object_ids, effective_time, entry_time
+            ).items():
+                found.setdefault(object_id, []).extend(versions)
+        for versions in found.values():
+            versions.sort(key=lambda record: record._entry_time, reverse=True)
         return found
 
     def write(

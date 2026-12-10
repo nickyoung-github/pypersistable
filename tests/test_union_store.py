@@ -47,6 +47,20 @@ def test_read_from_the_nearest_the_front_and_written_to_it(stores):
         Counterparty.read(union, name="None")
 
 
+def test_versions_of_every_store(stores):
+    front, back = stores
+    union = UnionStore(front, back)
+    acme = Counterparty(name="Acme")
+    for store, location in ((back, "NW3"), (front, "E1"), (back, "SW9")):
+        Counterparty(name="Acme", location=location).write(store)
+
+    # In the order they were written in, whichever store each is of: and ids are gone through for each store
+    versions = union.read_versions(iter([acme.object_id]))[acme.object_id]
+    assert [v._data.location for v in versions] == ["SW9", "E1", "NW3"]
+    records = union.read_records(iter([acme.object_id]))
+    assert records[acme.object_id]._data.location == "E1"
+
+
 def test_queried_of_each_store(stores):
     front, back = stores
     union = UnionStore(front, back)

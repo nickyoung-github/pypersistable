@@ -32,7 +32,6 @@ from .events import (
     Timeline,
     Timelined,
     _id,
-    _layers,
     _state,
 )
 from .explorer_model import LATEST, AsOf, Column, Kind, Op, ValueType
@@ -344,16 +343,7 @@ class StoreExplorer(explorer_model.Explorer):
 
     def history(self, object_id: str) -> tuple[explorer_model.Change, ...]:
         parsed = self._record(object_id)._data.object_id
-        # Each store's versions, found by reading as of just before the version found last
-        records = []
-        for layer in _layers(self.store):
-            entry_time = dt.datetime.max
-            while record := layer.read_records([parsed], entry_time=entry_time).get(
-                parsed
-            ):
-                records.append(record)
-                entry_time = record._entry_time - dt.timedelta(microseconds=1)
-        records.sort(key=lambda r: r._entry_time, reverse=True)
+        records = self.store.read_versions([parsed])[parsed]
         versions = [(r, _json(r._data)) for r in records]
         return tuple(
             explorer_model.Change(

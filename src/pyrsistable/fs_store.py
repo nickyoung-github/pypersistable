@@ -617,12 +617,12 @@ class FSStore(PersistableStoreBase):
         by_type: dict[type[Persistable], set[PersistableId]],
         effective_time: dt.datetime,
         entry_time: dt.datetime,
+        every: bool = False,
     ) -> dict[type[Persistable], list[dict[str, Any]] | list[str]]:
         """Raw JSON strings for RecordFormat.Json, else python objects"""
-        latest = (
-            "{object_id} IN (SELECT unnest(?)) AND {effective_time} <= ? AND {entry_time} <= ? "
-            "QUALIFY row_number() OVER (PARTITION BY {object_id} ORDER BY {entry_time} DESC) = 1"
-        )
+        latest = "{object_id} IN (SELECT unnest(?)) AND {effective_time} <= ? AND {entry_time} <= ?"
+        if not every:
+            latest += " QUALIFY row_number() OVER (PARTITION BY {object_id} ORDER BY {entry_time} DESC) = 1"
         # A cursor per read, as reads may run concurrently (see ReadBatch), which a connection does not support
         with self._cursor() as conn:
             return {

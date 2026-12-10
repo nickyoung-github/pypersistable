@@ -105,8 +105,10 @@ class PersistableStoreBase(PersistableStore):
         by_type: dict[type[Persistable], set[PersistableId]],
         effective_time: dt.datetime,
         entry_time: dt.datetime,
+        every: bool = False,
     ) -> dict[type[Persistable], list[Any]]:  # pyright: ignore[reportReturnType]
-        """The latest records for the requested ids, as _validate accepts them"""
+        """The latest records for the requested ids, as of the times, as _validate accepts them. All of their records
+        as of the times, if every: in any order"""
 
     def _write(
         self,
@@ -230,6 +232,40 @@ class PersistableStoreBase(PersistableStore):
         ids = {str(i): i for i in object_ids}
         records = self.__read(ids, effective_time, entry_time, ReferenceResolver())
         return {ids[i]: r for i, r in records.items()}
+
+    def read_versions(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> dict[PersistableId, list[_DataRecord]]:
+        _aware(effective_time=effective_time, entry_time=entry_time)
+        ids = {str(i): i for i in object_ids}
+        by_type: dict[type[Persistable], set[PersistableId]] = {}
+        for object_id in ids.values():
+            by_type.setdefault(object_id.typ, set()).add(object_id)
+        results = self._read(by_type, effective_time, entry_time, every=True)
+
+        # What any version references, read once for them all
+        referenced = {
+            text: PersistableId.parse(text)
+            for found in results.values()
+            for result in found
+            for text in self._ids(result)[1]
+        }
+        resolver = ReferenceResolver()
+        self.__read(referenced, effective_time, entry_time, resolver)
+
+        versions: dict[PersistableId, list[_DataRecord]] = {}
+        for typ, found in results.items():
+            records = self._validate_all(typ, found, resolver)
+            for result, record in zip(found, records, strict=True):
+                record._data._set_object_entry_time(record._entry_time)
+                record._data._set_object_effective_time(record._effective_time)
+                versions.setdefault(ids[self._ids(result)[0]], []).append(record)
+        for records in versions.values():
+            records.sort(key=lambda record: record._entry_time, reverse=True)
+        return versions
 
     def exec[T: Persistable](
         self,
