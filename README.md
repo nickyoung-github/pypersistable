@@ -56,6 +56,7 @@ See [DiscriminatedUnion](#discriminatedunion) for another use of root.
 `Persistable` is the abstract base class for persistable objects. It provides an `object_id`, a `PersistableId`,
 which is the type's registered name and a hash of the object's id fields, e.g. `Dog/3f2a...`.
 Where an object's id fields contain other `Persistable` instances, only their `object_id`s contribute to the parent id.
+The items of a set among the id fields are put in order first, so that equal sets give the same id.
 
 There are two species of `Persistable`:
 
@@ -114,7 +115,7 @@ holds the ids of the objects it references, so they are loaded before the object
 (or `model_post_init`) therefore sees the referenced objects, just as it did when the object was first made.
 
 ### Polymorphism
-Polymorphism in persisted classes tends to work quite badly is best avoided. Persistable objects
+Polymorphism in persisted classes tends to work quite badly and is best avoided. Persistable objects
 often also get used in contexts where we need to know a schema, such as web services using OpenAPI.
 
 A better approach is to declare the valid types using a python `Union`. pydantic can try and infer the
@@ -179,7 +180,8 @@ A nightly job to compact the timestamped files into a single file will improve r
 - For Parquet, files are merged separately for each schema the type has been written with. A field added since then
   still reads as its default
 - A file of 256 MB or more is left as it is, so that all of a type's objects are not written again each time
-- `duckdb` merges the files, reading them as it writes, so they are not all held in memory at once
+- `duckdb` merges the files. It reads Parquet files as it writes, so they are not all held in memory at once.
+  JSON files are merged in memory
 - The merged files are then deleted. A read that had already listed one of them is made again, from the file they
   were merged into
 - It is meant to be run when nothing is being written. Anything written while files are being merged is left until
@@ -449,6 +451,9 @@ Dog.read(store, name="Cerberus", entry_time=dt.datetime(2026, 1, 1, tzinfo=dt.UT
 Each object read or written records both times of its persisted version, as `object_effective_time` and
 `object_entry_time`.
 
+A time given to a store must have a time zone, e.g. `tzinfo=dt.UTC`. One without raises a `TypeError`, as it would
+mean a different moment to each store.
+
 An object read as of an earlier `entry_time` is out of date if it has since been rewritten, so writing it back
 raises a `WriteConflictError` (see [Overwriting](#overwriting)).
 
@@ -573,10 +578,9 @@ So both can be queried:
 ```python
 from pyrsistable.events import Amended, Created, State
 
-named = store.exec(
-    select(State[CalendarState]).where(lambda s: s.value.name == "London")
-)
-store.exec(select(Created, Amended).where(lambda e: col(e.state).in_(named)))
+# A deal's terms have a price
+priced = store.exec(select(State[DealState]).where(lambda s: s.value.terms.price > 100))
+store.exec(select(Created, Amended).where(lambda e: col(e.state).in_(priced)))
 ```
 
 [examples/example-calendar-events.py](examples/example-calendar-events.py) shows a calendar with local overrides,

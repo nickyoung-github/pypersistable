@@ -56,6 +56,42 @@ class _Columns:
         return columns(owner)
 
 
+@typed_cache
+def _may_hold_sets(id_type: type) -> bool:
+    """Whether a set may be among the values which an id of id_type is made of"""
+    schema = repr(type_adapter(id_type).core_schema)
+    return "'type': 'set'" in schema or "'type': 'frozenset'" in schema
+
+
+def _in_order(values: Any, shaped: Any) -> Any:
+    """The values an id is made of, as JSON, with the items of each set put in a fixed order. A set has no order of
+    its own, and Python gives its items in one which differs from process to process: so equal objects would
+    otherwise have different ids. shaped is the same values as Python has them, which tells a set from a list"""
+    if isinstance(shaped, set | frozenset):
+        if any(_holds_set(item) for item in shaped):
+            raise TypeError(
+                "A set within a set cannot be part of an id, as its items cannot be put in order"
+            )
+        return sorted(values, key=lambda item: dumps(item, option=OPT_SORT_KEYS))
+    if isinstance(shaped, dict) and isinstance(values, dict):
+        # Paired in order, as JSON's keys are not Python's
+        return {
+            key: _in_order(value, of)
+            for (key, value), of in zip(values.items(), shaped.values(), strict=True)
+        }
+    if isinstance(shaped, list | tuple) and isinstance(values, list):
+        return [_in_order(value, of) for value, of in zip(values, shaped, strict=True)]
+    return values
+
+
+def _holds_set(shaped: Any) -> bool:
+    if isinstance(shaped, set | frozenset):
+        return True
+    if isinstance(shaped, dict):
+        return any(_holds_set(v) for v in shaped.values())
+    return isinstance(shaped, list | tuple) and any(_holds_set(v) for v in shaped)
+
+
 class Persistable:
     # Not annotated, so that they are not fields
     __object_entry_time = None
@@ -121,9 +157,12 @@ class Persistable:
         # source is either the id fields, as a dict, or an instance of id_type
         adapter = type_adapter(cls.id_type())
         id_value = adapter.validate_python(source)
-        values = adapter.dump_python(
-            id_value, mode="json", context={_ID_ONLY: id_value}
-        )
+        context = {_ID_ONLY: id_value}
+        values = adapter.dump_python(id_value, mode="json", context=context)
+        if _may_hold_sets(cls.id_type()):
+            # As Python has them, which tells which lists were sets
+            shaped = adapter.dump_python(id_value, mode="python", context=context)
+            values = _in_order(values, shaped)
         name = sha512(dumps(values, option=OPT_SORT_KEYS)).hexdigest()
 
         return PersistableId(name, typ=cls)

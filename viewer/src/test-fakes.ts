@@ -1,4 +1,4 @@
-// A Explorer for tests, which answers from a few objects held here
+// An Explorer for tests, which answers from a few objects held here
 import type { Explorer, Change, Column, Page, Query, Row, StoredObject, Timeline, TypeSchema, ValueType, Version } from "./api/explorer";
 
 const type = (kind: ValueType["kind"], more: Partial<ValueType> = {}): ValueType => ({

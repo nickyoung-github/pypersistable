@@ -10,7 +10,7 @@ That is fine for thousands of objects, and too slow for millions: the stores can
 import datetime as dt
 import operator
 from collections.abc import Iterator, Mapping
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from types import NoneType, UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
@@ -180,21 +180,22 @@ def _meets(value: JsonValue, condition: explorer_model.Filter, kind: Kind) -> bo
     given = condition.value
     if condition.op is Op.IS_NULL:
         return value is None
-    if condition.op is Op.ONE_OF:
-        return isinstance(given, list) and _comparable(value, kind) in [
-            _comparable(g, kind) for g in given
-        ]
-    if value is None:
+    if value is None and condition.op is not Op.ONE_OF:
         return condition.op is Op.NOT_EQUALS
     if condition.op is Op.CONTAINS:
         if isinstance(value, str):
             return str(given).lower() in value.lower()
         return isinstance(value, dict | list) and given in value
     try:
+        if condition.op is Op.ONE_OF:
+            return isinstance(given, list) and _comparable(value, kind) in [
+                _comparable(g, kind) for g in given
+            ]
         return _COMPARISONS[condition.op](
             _comparable(value, kind), _comparable(given, kind)
         )
-    except TypeError:  # Not comparable, e.g. text with a number
+    except (TypeError, InvalidOperation):
+        # Not comparable, e.g. text with a number, or text which is no number with a Decimal
         return False
 
 

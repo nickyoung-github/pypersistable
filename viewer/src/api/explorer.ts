@@ -1,5 +1,5 @@
 // What the viewer asks of a store, and the shapes of the answers. The shapes are generated from the service's
-// description (`npm run types`), which comes from pyrsistable.browse.
+// description (`npm run types`), which comes from pyrsistable.explorer_model.
 import type { components } from "./schema";
 
 type Shapes = components["schemas"];
@@ -40,7 +40,7 @@ export interface Explorer {
   timeline(objectId: string, of: string, asOf?: AsOf): Promise<Timeline>;
 }
 
-/** A Explorer that asks pyrsistable's web service */
+/** An Explorer that asks pyrsistable's web service */
 export class HttpExplorer implements Explorer {
   constructor(private readonly base = "/api") {}
 

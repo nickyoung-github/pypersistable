@@ -367,6 +367,66 @@ def test_a_request_refused_for_being_one_too_many_is_made_again(fs):
         fs.find("store")
 
 
+class Refusing:
+    """A connection whose first cursors refuse, as duckdb does when SharePoint has refused it"""
+
+    def __init__(self, conn, refusals: int):
+        self.conn, self.refusals = conn, refusals
+
+    def cursor(self):
+        if self.refusals:
+            self.refusals -= 1
+            raise THROTTLED
+        return self.conn.cursor()
+
+
+def test_a_store_asks_again_when_it_is_refused(fs, monkeypatch):
+    monkeypatch.setattr(sharepoint, "WAITS", (0, 0))
+    store = FSStore("sharepoint://library/store")
+    conn = store._FSStore__conn  # pyright: ignore[reportAttributeAccessIssue]
+
+    # Writing a file, which duckdb does
+    store._FSStore__conn = Refusing(conn, 2)  # pyright: ignore[reportAttributeAccessIssue]
+    store._put("library/store/a.bin", b"abc")
+    assert store._get("library/store/a.bin") == b"abc"
+    store._FSStore__conn = conn  # pyright: ignore[reportAttributeAccessIssue]
+    store.write(pages())
+
+    # Reading
+    source = store._source
+    refusals = [THROTTLED, THROTTLED]
+
+    def refusing(typ):
+        if refusals:
+            raise refusals.pop()
+        return source(typ)
+
+    monkeypatch.setattr(store, "_source", refusing)
+    assert Page.read(store, title="Page 2") == pages()[2] and not refusals
+
+    # But not for ever, and once is enough to find that out
+    refusals.extend([THROTTLED] * 4)
+    with pytest.raises(duckdb.IOException, match="HTTP 429"):
+        Page.read(store, title="Page 2")
+    assert len(refusals) == 1
+
+
+def test_asking_patiently():
+    answers = [THROTTLED, THROTTLED, "answer"]
+
+    def ask():
+        if isinstance(answer := answers.pop(0), Exception):
+            raise answer
+        return answer
+
+    assert sharepoint.patiently(ask, (0, 0)) == "answer"
+    # Another error is not waited for
+    answers.extend([duckdb.IOException("HTTP 401"), "answer"])
+    with pytest.raises(duckdb.IOException, match="401"):
+        sharepoint.patiently(ask, (0, 0))
+    assert answers == ["answer"]
+
+
 def test_files_are_removed_and_folders_are_left(fs):
     for name in ("Trade/a.parquet", "Trade/old/c.parquet", "Party/d.parquet"):
         fs.pipe_file(f"store/{name}", b"abc")

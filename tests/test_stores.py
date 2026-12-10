@@ -55,6 +55,7 @@ from pyrsistable import (
     UnsupportedTypeError,
     WriteConflictError,
 )
+from pyrsistable.query import select
 
 SQL = ("SQLite", "PostgreSQL")
 
@@ -393,6 +394,24 @@ def test_require_load_of_existing_delete(strict_store):
     restored = Node(name="a", next=Node(name="b"))
     restored.write(strict_store)  # A deleted object may be restored without reading it
     assert Node.read(strict_store, name="a") == restored
+
+
+def test_a_time_with_no_time_zone_is_refused(store):
+    acme = Counterparty(name="Acme")
+    acme.write(store)
+    naive = dt.datetime(2026, 1, 1)
+    for use in (
+        lambda: acme.write(store, effective_time=naive),
+        lambda: acme.del_(store, effective_time=naive),
+        lambda: store.read([acme.object_id], effective_time=naive),
+        lambda: store.read([acme.object_id], entry_time=naive),
+        lambda: store.read_records([acme.object_id], entry_time=naive),
+        lambda: store.exec(select(Counterparty), entry_time=naive),
+    ):
+        with pytest.raises(TypeError, match="has no time zone"):
+            use()
+    # And nothing was changed by trying
+    assert Counterparty.read(store, name="Acme") == acme
 
 
 def test_object_entry_time(store):
