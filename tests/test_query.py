@@ -114,9 +114,27 @@ class QKennel(Identifiable):
     tags: tuple[str, ...] = ()
     pair: tuple[int, str] | None = None
     by_name: dict[str, int] | None = None
+    breeds: frozenset[str] = frozenset()
 
 
-for _typ in (QParty, QBroker, QTrade, QModel, QSlots, QValidating, QKennel):
+@dataclass(frozen=True)
+class QTimed:
+    city: str = "Ghent"
+    lasts: dt.timedelta = dt.timedelta(0)
+
+
+@dataclass(frozen=True, kw_only=True)
+class QJson(Identifiable):
+    """Fields which JSON holds as something duckdb does not read as their type"""
+
+    key: IdField[str]
+    lasts: dt.timedelta = dt.timedelta(minutes=5)
+    raw: bytes = b""
+    nested: tuple[tuple[int, ...], ...] = ()
+    address: QTimed = QTimed()
+
+
+for _typ in (QParty, QBroker, QTrade, QModel, QSlots, QValidating, QKennel, QJson):
     registry.register(_typ.__name__, _typ)
 
 # Stand-ins for the classes, whose attributes are the query columns of their fields
@@ -148,8 +166,6 @@ T1, T2, T3 = (
 
 @pytest.fixture
 def db(store, store_kind):
-    if store_kind == "Json":
-        pytest.skip("Not supported")
     store.write([T1, T2, T3])
     return store
 
@@ -461,17 +477,53 @@ def test_references_compare_with_objects_they_may_refer_to(db):
         db.exec(select(QTrade).where(col(QTrade.c.party.parent).in_([BE, T1])))
 
 
-def test_collections_compare_whole(db):
+def test_collections_compare_whole(db, store_kind):
     """As each store holds them: SQLStore as JSON, in which a tuple of given items is a list"""
-    held = QKennel(key="a", tags=("b", "a"), pair=(1, "x"), by_name={"b": 1, "a": 2})
+    held = QKennel(
+        key="a",
+        tags=("b", "a"),
+        pair=(1, "x"),
+        by_name={"b": 1, "a": 2},
+        breeds=frozenset({"pug", "collie", "beagle"}),
+    )
     db.write([held, QKennel(key="b", tags=("a",), pair=(2, "x"), by_name={"a": 2})])
     for condition in (
         kennel.tags == ("b", "a"),
-        kennel.pair == (1, "x"),
         kennel.by_name == {"b": 1, "a": 2},
+        kennel.breeds == {"beagle", "pug", "collie"},
     ):
         assert db.exec(select(QKennel).where(condition)) == [held]
-    assert db.exec(select(QKennel).where(kennel.pair == (1, "y"))) == []
+    if store_kind in (*PARQUET, "Json"):
+        # Whatever order its keys were written in
+        other_order = kennel.by_name == {"a": 2, "b": 1}
+        assert db.exec(select(QKennel).where(other_order)) == [held]
+    assert db.exec(select(QKennel).where(kennel.tags == ("a", "b"))) == []
+
+    if store_kind == "Json":
+        # In which a tuple of given items is a list too: which duckdb does not read as what Parquet holds
+        with pytest.raises(UnsupportedTypeError, match="cannot query pair"):
+            db.exec(select(QKennel).where(kennel.pair == (1, "x")))
+    else:
+        assert db.exec(select(QKennel).where(kennel.pair == (1, "x"))) == [held]
+        assert db.exec(select(QKennel).where(kennel.pair == (1, "y"))) == []
+
+
+def test_what_json_holds_otherwise_cannot_be_compared(store, store_kind):
+    """Rather than find nothing: a duration is text in JSON, bytes are base64, and so on"""
+    if store_kind != "Json":
+        pytest.skip("Of JSON only")
+    QJson(key="a").write(store)
+    for condition, name in (
+        (QJson.c.lasts > dt.timedelta(minutes=1), "lasts"),
+        (QJson.c.raw == b"\x00", "raw"),
+        (QJson.c.nested == ((1, 2),), "nested"),
+        (QJson.c.address.lasts == dt.timedelta(0), "address.lasts"),
+    ):
+        with pytest.raises(UnsupportedTypeError, match=f"cannot query {name}: it is"):
+            store.exec(select(QJson).where(condition))
+    # The rest of it can be
+    assert store.exec(select(QJson).where(QJson.c.address.city == "Ghent")) == [QJson(key="a")]  # fmt: skip
+    assert store.exec(select(QJson).where(QJson.c.key == "b")) == []
 
 
 def test_objects_of_any_of_several_classes(db):
@@ -488,16 +540,9 @@ def test_objects_of_any_of_several_classes(db):
         db.exec(select(QParty, QBroker).where(party.country == "USA"))
 
 
-def test_json_is_not_supported(store, store_kind):
-    if store_kind != "Json":
-        pytest.skip("Supported")
-    with pytest.raises(NotImplementedError, match="only of Parquet"):
-        store.exec(select(QParty))
-
-
 def test_embedded_types_sql_cannot_compare(db, store_kind):
     query = select(QParty).where(party.address.opened == dt.date(2020, 1, 1))
-    if store_kind in PARQUET:
+    if store_kind in (*PARQUET, "Json"):
         assert names(db.exec(query)) == {"Belgo"}
     else:
         with pytest.raises(UnsupportedTypeError, match="address.opened"):
