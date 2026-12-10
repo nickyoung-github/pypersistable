@@ -343,8 +343,9 @@ def test_read_follows_a_reference(explorer):
     for missing in ("BAddress/nothing", "Nothing/x", "nothing"):
         with pytest.raises(LookupError, match=f"There is no object {missing}"):
             explorer.read(missing)
-    # As of before it was written, it is not there
-    before = AsOf(entry_time=address.version.entry_time - dt.timedelta(seconds=1))
+    # As of before it was written, it is not there. Before either store's copy was: the one read is the front
+    # store's, which was written after the back store's, by however long the set-up took
+    before = AsOf(entry_time=dt.datetime(2000, 1, 1, tzinfo=dt.UTC))
     with pytest.raises(LookupError):
         explorer.read(address.object_id, before)
 
