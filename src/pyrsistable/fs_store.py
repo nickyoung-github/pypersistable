@@ -99,14 +99,20 @@ _COMPACTED = 1 << 28
 
 def _again[**P, T](read: Callable[P, T]) -> Callable[P, T]:
     """A read which is made again if a file could not be read: as of one deleted since it was listed, which compact
-    does of those it has merged. Their records are then in another, which is listed anew"""
+    does of those it has merged. Their records are then in another, which is listed anew. It is also made again,
+    after a wait, while SharePoint refuses a request of it for there having been too many"""
 
     @wraps(read)
     def reading(*args: P.args, **kwargs: P.kwargs) -> T:
+        def once() -> T:
+            return read(*args, **kwargs)
+
         try:
-            return read(*args, **kwargs)
-        except (duckdb.IOException, FileNotFoundError):
-            return read(*args, **kwargs)
+            return sharepoint.patiently(once)
+        except (duckdb.IOException, FileNotFoundError) as e:
+            if sharepoint.refused(e):
+                raise  # Having been waited for already
+            return sharepoint.patiently(once)
 
     return reading
 
@@ -261,7 +267,7 @@ class FSStore(PersistableStoreBase):
         # Schemas of Parquet files by path, which are never rewritten
         self.__file_types: dict[str, pa.StructType] = {}
         # The fields which each Parquet file read, so compatible, holds and its type lacks
-        self.__unknown: dict[str, list[str]] = {}
+        self.__unknown: dict[tuple[type[Persistable], str], list[str]] = {}
         # Types whose schemas have been checked, on their first write. A redefined type is checked again
         self.__checked_types: set[type[Persistable]] = set()
         # Those of them which are earlier versions of themselves: of a schema recorded, but not the latest
@@ -338,11 +344,10 @@ class FSStore(PersistableStoreBase):
         reads the notes from the ends of the files alone, all in one go. A file which another writer wrote may have
         none: its schema is then as pyarrow reads the file"""
         named = {self._duckdb_path(p): p for p in paths}
-        with self.__conn.cursor() as conn:
-            notes = conn.execute(
-                "SELECT file_name, value FROM parquet_kv_metadata(?) WHERE key = 'ARROW:schema'",
-                [list(named)],
-            ).fetchall()
+        notes = self.__ask(
+            "SELECT file_name, value FROM parquet_kv_metadata(?) WHERE key = 'ARROW:schema'",
+            list(named),
+        )
         # By the name duckdb gives a file back by, which is the name it was given: but one file needs no telling
         noted = {name: note.decode() for name, note in notes}
         if len(named) == 1 and notes:
@@ -356,6 +361,16 @@ class FSStore(PersistableStoreBase):
             else (pq.read_schema(path, filesystem=self._fs), None)
             for name, path in named.items()
         }
+
+    def __ask(self, statement: str, *params: Any) -> list[tuple]:
+        """What duckdb answers one statement with. It is asked again, after a wait, while SharePoint refuses a
+        request it makes for there having been too many"""
+
+        def ask() -> list[tuple]:
+            with self.__conn.cursor() as conn:
+                return conn.execute(statement, list(params)).fetchall()
+
+        return sharepoint.patiently(ask)
 
     def __target(self, path: str) -> str:
         """A file for duckdb to write, as it is named in a COPY statement"""
@@ -378,17 +393,15 @@ class FSStore(PersistableStoreBase):
                 file.write(data)
             os.replace(partial, path)
             return
-        with self.__conn.cursor() as conn:
-            conn.execute(
-                f"COPY (SELECT ?::BLOB) TO {self.__target(path)} (FORMAT blob)", [data]
-            )
+        self.__ask(
+            f"COPY (SELECT ?::BLOB) TO {self.__target(path)} (FORMAT blob)", data
+        )
 
     def _get(self, path: str) -> bytes:
         """Reads a file whole, by duckdb"""
-        with self.__conn.cursor() as conn:
-            return conn.execute(
-                "SELECT content FROM read_blob(?)", [self._duckdb_path(path)]
-            ).fetchall()[0][0]
+        return self.__ask("SELECT content FROM read_blob(?)", self._duckdb_path(path))[
+            0
+        ][0]
 
     def _list(self, pattern: str) -> list[str]:
         """The files which match a pattern, as duckdb names them"""
@@ -512,13 +525,14 @@ class FSStore(PersistableStoreBase):
         }
         filenames = table["filename"].to_pylist()
         # Before casting, which would convert values whose types have changed
-        for f in set(filenames) - self.__unknown.keys():
+        # By the type as well as the file: a type which has been redefined is compared with the file afresh
+        for f in {f for f in filenames if (typ, f) not in self.__unknown}:
             changed, unknown = self.__differences(typ, f)
             if changed:
                 raise IncompatibleSchemaError(
                     f"{typ.__qualname__} cannot read {f}: {'; '.join(changed)}"
                 )
-            self.__unknown[f] = unknown
+            self.__unknown[typ, f] = unknown
             if unknown:
                 # E.g. added by a later version of the type
                 warnings.warn(
@@ -550,12 +564,12 @@ class FSStore(PersistableStoreBase):
             records = [python_value(r, record_type) for r in records]
         if data is not None:
             return [
-                _Row(r, data, index, f, self.__unknown[f])
+                _Row(r, data, index, f, self.__unknown[typ, f])
                 for index, (r, f) in enumerate(zip(records, filenames, strict=True))
             ]
-        if any(self.__unknown[f] for f in set(filenames)):
+        if any(self.__unknown[typ, f] for f in set(filenames)):
             records = [
-                _Holding(r, unknown) if (unknown := self.__unknown[f]) else r
+                _Holding(r, unknown) if (unknown := self.__unknown[typ, f]) else r
                 for r, f in zip(records, filenames, strict=True)
             ]
         return records
@@ -826,7 +840,8 @@ class FSStore(PersistableStoreBase):
                 self._fs.rm(same)
                 for f in same:
                     self.__file_types.pop(f, None)
-                    self.__unknown.pop(f, None)
+                for key in [key for key in self.__unknown if key[1] in same]:
+                    del self.__unknown[key]
 
     def __merge(self, files: list[str], merged: str):
         """Has duckdb write the records of files, which are of one schema, as one file: reading them as it goes, so
@@ -841,11 +856,10 @@ class FSStore(PersistableStoreBase):
             # Each record as it was written, not as duckdb would write it again
             select = "SELECT encode('[' || string_agg(json, ',') || ']') FROM read_json_objects(?, format = 'array')"
             fmt = "blob"
-        with self.__conn.cursor() as conn:
-            conn.execute(
-                f"COPY ({select}) TO {self.__target(merged)} (FORMAT {fmt}{self.__whole})",
-                [sources],
-            )
+        self.__ask(
+            f"COPY ({select}) TO {self.__target(merged)} (FORMAT {fmt}{self.__whole})",
+            sources,
+        )
 
     def _write(
         self,

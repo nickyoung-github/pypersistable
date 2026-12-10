@@ -253,6 +253,9 @@ def test_objects_filtered_sorted_and_paged(explorer):
         "ann",
         "cat",
     ]
+    # What cannot be compared matches nothing: here text which is no number, with a Decimal
+    assert found(Filter(path=("balance",), op=Op.GREATER, value="abc")) == []
+    assert found(Filter(path=("balance",), op=Op.ONE_OF, value=["abc", "10"])) == []
     # Nulls are last, either way
     assert found(sort=(Sort(path=("since",)),))[0] == "ann"
     assert found(sort=(Sort(path=("since",), descending=True),))[0] == "ann"

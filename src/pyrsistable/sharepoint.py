@@ -22,6 +22,7 @@ The extension reports anonymously that it has been loaded, unless told not to. I
 
 import os
 import time
+from collections.abc import Callable
 from functools import cache
 from io import BytesIO
 from threading import Lock
@@ -34,6 +35,27 @@ PROTOCOL = "sharepoint"
 _PREFIX = f"{PROTOCOL}://"
 # In the message of a request refused for there having been too many
 _THROTTLED = "HTTP 429"
+# How many seconds to wait before asking again, each time a request is refused for there having been too many. The
+# extension has by then waited and asked again several times itself
+WAITS: tuple[float, ...] = (5, 15, 45)
+
+
+def refused(error: BaseException) -> bool:
+    """Whether an error is of a request refused for there having been too many"""
+    return _THROTTLED in str(error)
+
+
+def patiently[T](ask: Callable[[], T], waits: tuple[float, ...] | None = None) -> T:
+    """What ask gives: asking again, after each of the waits, while it is refused for there having been too many
+    requests. Whatever asks SharePoint of anything does so by this, so that being refused need not be a failure"""
+    for wait in (*(WAITS if waits is None else waits), None):
+        try:
+            return ask()
+        except duckdb.Error as e:
+            if wait is None or not refused(e):
+                raise
+            time.sleep(wait)
+    raise AssertionError  # pragma: no cover
 
 
 @cache
@@ -103,7 +125,7 @@ class _Kept:
                 self._token,
             )
         except duckdb.Error as e:
-            if _THROTTLED in str(e):
+            if refused(e):
                 raise
             return False  # E.g. the token is too old to ask from
         for change, file, path, is_folder, size, token in changes:
@@ -125,9 +147,8 @@ class SharepointFileSystem(AbstractFileSystem):
     """
 
     protocol = PROTOCOL
-    # How many seconds to wait before asking again, each time a request is refused for there having been too many.
-    # The extension has by then waited and asked again several times itself
-    waits: tuple[float, ...] = (5, 15, 45)
+    # The waits before asking again of a request which is refused: WAITS, if None
+    waits: tuple[float, ...] | None = None
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -141,14 +162,7 @@ class SharepointFileSystem(AbstractFileSystem):
             return cursor.execute(sql, params).fetchall()
 
     def _run(self, sql: str, *params: Any) -> list[tuple]:
-        for wait in (*self.waits, None):
-            try:
-                return self._execute(sql, list(params))
-            except duckdb.Error as e:
-                if wait is None or _THROTTLED not in str(e):
-                    raise
-                time.sleep(wait)
-        raise AssertionError  # pragma: no cover
+        return patiently(lambda: self._execute(sql, list(params)), self.waits)
 
     def _listed(self, folder: str) -> list[tuple[str, bool, int]]:
         """Every file and folder beneath a folder, however deep: each as its path, whether it is a folder, and its

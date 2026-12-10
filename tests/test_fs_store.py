@@ -357,6 +357,34 @@ def test_a_file_is_written_under_another_name_until_it_is_whole(
     assert Node.read(store, name="a") == Node(name="a")
 
 
+@dataclass(frozen=True, kw_only=True)
+class Polygon(Identifiable):
+    name: IdField[str]
+    sides: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class PolygonChanged(Identifiable):
+    name: IdField[str]
+    sides: str = ""
+
+
+registry.register("Polygon", Polygon)
+
+
+def test_a_redefined_type_is_compared_afresh_with_a_file_already_read(
+    tmp_path, redefine
+):
+    store = FSStore(f"file://{tmp_path}")
+    Polygon(name="a", sides=3).write(store)
+    assert Polygon.read(store, name="a").sides == 3
+
+    # As a class is redefined in a notebook: to the store which has read the file with it as it was
+    redefine(Polygon, PolygonChanged)
+    with pytest.raises(IncompatibleSchemaError, match="_data.sides is string"):
+        PolygonChanged.read(store, name="a")
+
+
 def test_compact_merges_only_parquet_files_of_one_schema(store, redefine, tmp_path):
     for name in ("old", "older"):
         EvolvingBefore(name=name).write(store)

@@ -68,6 +68,16 @@ class _DataRecord(ObjectRecord):
     _data: Any
 
 
+def _aware(**times: dt.datetime):
+    """Raises a TypeError unless each time has a time zone. Without one, a time means a different moment to each
+    store, and to each machine: so none is taken. datetime.max, which stands for no limit, has none and needs none"""
+    for name, time in times.items():
+        if time != dt.datetime.max and time.utcoffset() is None:
+            raise TypeError(
+                f"{name} {time!r} has no time zone: give it one, e.g. tzinfo=datetime.UTC"
+            )
+
+
 def _user() -> str:
     try:
         return getpass.getuser()
@@ -229,6 +239,7 @@ class PersistableStoreBase(PersistableStore):
     ) -> list[T]:
         """The objects whose latest versions, as of the times, meet statement's conditions, as do those of the objects
         they reference: in no order. Not those deleted, though the objects referenced may be"""
+        _aware(effective_time=effective_time, entry_time=entry_time)
         ids = [
             PersistableId.parse(i)
             for typ in statement.types
@@ -249,6 +260,7 @@ class PersistableStoreBase(PersistableStore):
         # What was read of each object, and the objects it references: which its record holds the ids of. Added to
         # results, if given. Ids are as their text, as that is hashed and compared without calling Python: which
         # each of them is, many times over. given is those of the objects which the resolver has
+        _aware(effective_time=effective_time, entry_time=entry_time)
         ids = dict(requested)
         results = {} if results is None else results
         graph: dict[str, list[str]] = {}
@@ -319,6 +331,7 @@ class PersistableStoreBase(PersistableStore):
     @staticmethod
     def __metadata(effective_time: dt.datetime) -> dict[str, Any]:
         """The ObjectRecord fields, other than _object_id and _active, of the records of a write"""
+        _aware(effective_time=effective_time)
         entry_time = dt.datetime.now(dt.UTC)
         return {
             "_effective_time": effective_time
