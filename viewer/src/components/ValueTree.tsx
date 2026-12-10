@@ -2,8 +2,8 @@
 // opened up in place.
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { typeOf, type AsOf, type Column, type Json, type ValueType, type Values } from "../api/browser";
-import { useBrowser } from "../context";
+import { typeOf, type AsOf, type Column, type Json, type ValueType, type Values } from "../api/explorer";
+import { useExplorer } from "../context";
 import { formatValue } from "../format";
 
 interface TreeProps {
@@ -31,12 +31,12 @@ function children(value: Json, type?: ValueType | null): [string, Json, ValueTyp
 
 /** The fields of the object a reference refers to, read when the reference is opened */
 function Referenced({ objectId, depth, ...tree }: TreeProps & { objectId: string; depth: number }) {
-  const browser = useBrowser();
+  const explorer = useExplorer();
   const object = useQuery({
     queryKey: ["read", objectId, tree.asOf],
-    queryFn: () => browser.read(objectId, tree.asOf),
+    queryFn: () => explorer.read(objectId, tree.asOf),
   });
-  const schema = useQuery({ queryKey: ["schema", typeOf(objectId)], queryFn: () => browser.schema(typeOf(objectId)) });
+  const schema = useQuery({ queryKey: ["schema", typeOf(objectId)], queryFn: () => explorer.schema(typeOf(objectId)) });
   if (object.error) return <div className="tree-note">{object.error.message}</div>;
   if (!object.data || !schema.data) return <div className="tree-note">Loading…</div>;
   return <ObjectTree values={object.data.values as Values} columns={schema.data.columns} depth={depth} {...tree} />;

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Column, Filter, Op } from "../api/browser";
+import type { Column, Filter, Op } from "../api/explorer";
 
 const OPS: [Op, string][] = [
   ["contains", "contains"],

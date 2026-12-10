@@ -1,7 +1,7 @@
 // Where the viewer is: which type's table, which object, and as of when. It is kept in the address (after the #),
 // so the browser's back button works and an address can be shared.
 import { useCallback, useSyncExternalStore } from "react";
-import type { AsOf } from "./api/browser";
+import type { AsOf } from "./api/explorer";
 
 export interface Route {
   /** The type whose table is shown */

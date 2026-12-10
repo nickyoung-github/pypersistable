@@ -50,7 +50,7 @@ sql = [
 delta = [
     "deltalake>=1.7",
 ]
-# The web service for viewers of a store: see browse_service
+# The web service for viewers of a store: see explorer_service
 viewer = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
@@ -83,7 +83,7 @@ dev = [
 
 [tool.ruff.lint.flake8-bugbear]
 # Which cannot be changed, so may be a default
-extend-immutable-calls = ["pydantic_addons.frozendict", "pypersistable.browse.Query"]
+extend-immutable-calls = ["pydantic_addons.frozendict", "pypersistable.explorer_model.Query"]
 
 [tool.pyright]
 include = ["src", "tests", "examples"]

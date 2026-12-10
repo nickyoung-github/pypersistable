@@ -1,4 +1,4 @@
-import { typeOf } from "./api/browser";
+import { typeOf } from "./api/explorer";
 import { AsOfBar } from "./components/AsOfBar";
 import { Inspector } from "./components/Inspector";
 import { ObjectTable } from "./components/ObjectTable";

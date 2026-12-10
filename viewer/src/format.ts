@@ -1,5 +1,5 @@
 // How values are shown as text
-import { typeOf, type Json, type ValueType } from "./api/browser";
+import { typeOf, type Json, type ValueType } from "./api/explorer";
 
 const NUMERIC = new Set(["integer", "number", "decimal"]);
 export const isNumeric = (type: ValueType) => NUMERIC.has(type.kind);

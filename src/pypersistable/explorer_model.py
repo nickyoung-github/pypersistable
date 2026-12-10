@@ -1,9 +1,9 @@
 """What a viewer may ask of a store, and the shapes of the answers.
 
 A viewer shows the objects in a store as tables, one per type. It lets a person look at the history of an object and
-follow its references to other objects. Browser is everything a viewer needs for that. StoreBrowser (in
-store_browser) answers from a store. A viewer written in Python calls a Browser directly. Any other viewer calls it
-through the web service (in browse_service), which exposes each method as a request:
+follow its references to other objects. Explorer is everything a viewer needs for that. StoreExplorer (in
+explorer) answers from a store. A viewer written in Python calls a Explorer directly. Any other viewer calls it
+through the web service (in explorer_service), which exposes each method as a request:
 
     types()                        GET  /api/types
     schema(type_name)              GET  /api/types/{type_name}
@@ -110,7 +110,7 @@ class Column:
 
 @dataclass(frozen=True, kw_only=True)
 class TypeSummary:
-    """One type in the store, as listed by Browser.types."""
+    """One type in the store, as listed by Explorer.types."""
 
     name: str
     """The name the type is registered under, which is also the first part of its objects' ids"""
@@ -158,7 +158,7 @@ class Sort:
 @dataclass(frozen=True, kw_only=True)
 class Query:
     """Which objects of a type to return, and in what order. The filtering, sorting and paging are done by the
-    Browser, so a viewer only ever holds the rows it is showing."""
+    Explorer, so a viewer only ever holds the rows it is showing."""
 
     filters: tuple[Filter, ...] = ()
     """An object must meet all of them"""
@@ -214,7 +214,7 @@ class StoredObject(Row):
 
     type_name: str
     timelines: tuple[str, ...] = ()
-    """For a Timelined object: the names of its states, each to be read with Browser.timeline"""
+    """For a Timelined object: the names of its states, each to be read with Explorer.timeline"""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -267,7 +267,7 @@ class Timeline:
     """Every event, in the order they are applied"""
 
 
-class Browser(Protocol):
+class Explorer(Protocol):
     """Everything a viewer may ask of one store. Each method stands alone: nothing is remembered between calls.
 
     A type or an object that the store does not have raises a LookupError (over the web, a 404).

@@ -1,5 +1,5 @@
 """Makes a store of sample objects, then starts the viewer service and opens the viewer on it. See
-pypersistable.browse_service and viewer/README.md.
+pypersistable.explorer_service and viewer/README.md.
 
 Run it from the repository's root:
 
@@ -39,8 +39,8 @@ from pypersistable import (
     Reference,
     TypeRegistry,
 )
-from pypersistable.browse_service import serve
 from pypersistable.events import Timelined
+from pypersistable.explorer_service import serve
 
 VIEWER = Path(__file__).parent.parent / "viewer"
 

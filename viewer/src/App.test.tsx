@@ -1,21 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
-import { BrowserProvider } from "./context";
-import { FakeBrowser } from "./test-fakes";
+import { ExplorerProvider } from "./context";
+import { FakeExplorer } from "./test-fakes";
 
 function open(hash = "") {
   window.location.hash = hash;
-  const browser = new FakeBrowser();
+  const explorer = new FakeExplorer();
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queries}>
-      <BrowserProvider value={browser}>
+      <ExplorerProvider value={explorer}>
         <App />
-      </BrowserProvider>
+      </ExplorerProvider>
     </QueryClientProvider>,
   );
-  return browser;
+  return explorer;
 }
 
 const cells = () =>
@@ -44,12 +44,12 @@ test("choosing a type shows its objects, each as a row", async () => {
   expect(within(screen.getByRole("navigation", { name: "Types" })).getAllByRole("button").length).toBe(1);
 });
 
-test("sorting and filtering are asked of the browser", async () => {
-  const browser = open("#/Customer");
+test("sorting and filtering are asked of the explorer", async () => {
+  const explorer = open("#/Customer");
   await screen.findByText("Ann");
   fireEvent.click(screen.getByRole("columnheader", { name: "balance" }));
   await waitFor(() =>
-    expect(browser.queries.at(-1)).toMatchObject({ sort: [{ path: ["balance"], descending: false }], offset: 0 }),
+    expect(explorer.queries.at(-1)).toMatchObject({ sort: [{ path: ["balance"], descending: false }], offset: 0 }),
   );
   fireEvent.click(await screen.findByRole("columnheader", { name: /balance/ }));
   await waitFor(() => expect(cells()[0][0]).toBe("Bob"));
@@ -57,10 +57,10 @@ test("sorting and filtering are asked of the browser", async () => {
   fireEvent.change(screen.getByLabelText("Value"), { target: { value: "an" } });
   fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
   await waitFor(() =>
-    expect(browser.queries.at(-1)?.filters).toEqual([{ path: ["name"], op: "contains", value: "an" }]),
+    expect(explorer.queries.at(-1)?.filters).toEqual([{ path: ["name"], op: "contains", value: "an" }]),
   );
   fireEvent.click(screen.getByRole("button", { name: "Remove filter" }));
-  await waitFor(() => expect(browser.queries.at(-1)?.filters).toEqual([]));
+  await waitFor(() => expect(explorer.queries.at(-1)?.filters).toEqual([]));
 });
 
 test("a click on a row shows the object beside the table", async () => {

@@ -1,8 +1,8 @@
 // The table of one type's objects, each as it currently is
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
-import { type AsOf, type Column, type Filter, type Row, type TypeSchema } from "../api/browser";
-import { useBrowser } from "../context";
+import { type AsOf, type Column, type Filter, type Row, type TypeSchema } from "../api/explorer";
+import { useExplorer } from "../context";
 import { formatValue, isNumeric, shortId } from "../format";
 import { Grid, type GridColumn, type GridSort, type Point } from "../grid/Grid";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -43,18 +43,18 @@ interface ObjectTableProps {
 }
 
 export function ObjectTable({ typeName, asOf, selected, onInspect, onOpen }: ObjectTableProps) {
-  const browser = useBrowser();
+  const explorer = useExplorer();
   const [sort, setSort] = useState<GridSort[]>([]);
   const [filters, setFilters] = useState<Filter[]>([]);
   const [menu, setMenu] = useState<{ row: Row; column: Column | undefined; at: Point } | null>(null);
 
-  const schema = useQuery({ queryKey: ["schema", typeName], queryFn: () => browser.schema(typeName) });
+  const schema = useQuery({ queryKey: ["schema", typeName], queryFn: () => explorer.schema(typeName) });
   // Later pages are read as of the first, so they are of the same objects whatever is written meanwhile
   const pages = useInfiniteQuery({
     queryKey: ["objects", typeName, sort, filters, asOf],
     initialPageParam: { offset: 0, as_of: asOf },
     queryFn: ({ pageParam }) =>
-      browser.objects(typeName, {
+      explorer.objects(typeName, {
         filters,
         sort: sort.map((s) => ({ path: [s.columnId], descending: s.descending })),
         limit: PAGE,
