@@ -43,7 +43,7 @@ def show(
         print(f"  {date}: {name}")
 
 
-def as_datetime(day: int, month: int = 9) -> dt.datetime:
+def as_datetime(day: int, month: int = 12) -> dt.datetime:
     return dt.datetime(2022, month, day, 9, tzinfo=dt.UTC)
 
 
@@ -55,10 +55,10 @@ def main():
 
         cal = Calendar(name="ACME Exchange")
         theirs, ours = cal.timeline(central), cal.timeline(union)
-        funeral, christmas, boxing, new_year = (
-            dt.date(2022, 9, 19),
+        christmas, boxing, substitute, new_year = (
             dt.date(2022, 12, 25),
             dt.date(2022, 12, 26),
+            dt.date(2022, 12, 27),
             dt.date(2023, 1, 2),
         )
         theirs.create(
@@ -66,42 +66,40 @@ def main():
             effective_time=as_datetime(1, 1),
         )
         show(
-            "1 September: only the central store has events, so we see its calendar",
+            "1 December: only the central store has events, so we see its calendar",
             ours,
         )
 
         # --- A holiday we expect, before the central store has it
         expected = ours.amend(
-            CalendarState(holidays={funeral: "State funeral (expected)"}),
+            CalendarState(holidays={substitute: "Substitute for Christmas (expected)"}),
             effective_time=as_datetime(9),
         )
-        show("9 September: we add the holiday we expect to our local store", ours)
+        show("9 December: we add the holiday we expect to our local store", ours)
         show("   ...the central store on its own does not have it", theirs)
 
         theirs.amend(
-            CalendarState(holidays={funeral: "Bank Holiday for the State Funeral"}),
+            CalendarState(holidays={substitute: "Christmas Day (substitute day)"}),
             effective_time=as_datetime(12),
         )
-        show("12 September: the central store adds it too, but ours still wins", ours)
+        show("12 December: the central store adds it too, but ours still wins", ours)
         ours.delete(expected, effective_time=as_datetime(13))
-        show("13 September: we delete ours, so the central one shows", ours)
+        show("13 December: we delete ours, so the central one shows", ours)
         show(
-            "   ...and we can still see the calendar as we had it on 10 September",
+            "   ...and we can still see the calendar as we had it on 10 December",
             ours,
             as_datetime(10),
         )
 
         # --- Removing a central holiday: the Grinch steals Christmas
         ours.remove(("holidays", christmas), effective_time=as_datetime(14))
-        show(
-            "14 September: the Grinch steals Christmas, so we remove 25 December", ours
-        )
+        show("14 December: the Grinch steals Christmas, so we remove 25 December", ours)
         theirs.amend(
             CalendarState(holidays={christmas: "Christmas"}),
             effective_time=as_datetime(15),
         )
         show(
-            "15 September: the central store renames 25 December, but it stays stolen",
+            "15 December: the central store renames 25 December, but it stays stolen",
             ours,
         )
 
@@ -111,13 +109,13 @@ def main():
             provisional=True,
             effective_time=as_datetime(17),
         )
-        show("17 September: a provisional holiday of ours", ours)
+        show("17 December: a provisional holiday of ours", ours)
         theirs.amend(
             CalendarState(holidays={new_year: "New Year's Day (substitute)"}),
             effective_time=as_datetime(18),
         )
         show(
-            "18 September: the central store publishes its own, so ours gives way", ours
+            "18 December: the central store publishes its own, so ours gives way", ours
         )
 
         # --- Undoing an amendment by deleting it
@@ -125,9 +123,9 @@ def main():
             CalendarState(holidays={boxing: "St Stephen's Day"}),
             effective_time=as_datetime(20),
         )
-        show("20 September: we rename Boxing Day by mistake", ours)
+        show("20 December: we rename Boxing Day by mistake", ours)
         ours.delete(mistaken, effective_time=as_datetime(21))
-        show("21 September: we delete that amendment rather than amending back", ours)
+        show("21 December: we delete that amendment rather than amending back", ours)
 
         print("\nThe full history: the central store's events, then ours")
         for event in ours.events():
