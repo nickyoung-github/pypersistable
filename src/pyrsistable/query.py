@@ -9,7 +9,8 @@ hold an object of any of several classes, a DiscriminatedUnion or a Reference to
 """
 
 import datetime as dt
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
 from types import NoneType, UnionType
@@ -30,7 +31,9 @@ from .arrow import (
     typed_dict_fields,
 )
 from .persistable import Persistable
+from .persistable_id import PersistableId
 from .reference import _Reference
+from .type_registry import TypeRegistry, UnregisteredTypeError
 from .typed_cache import type_adapter
 
 
@@ -209,6 +212,35 @@ def col[T](field: T) -> sa.ColumnElement[T]:
     return cast(Any, field)
 
 
+def _registered(types: tuple[type, ...]) -> Iterator[str]:
+    """The names the types are registered under, leaving out any that are not registered"""
+    for typ in types:
+        with suppress(UnregisteredTypeError):
+            yield TypeRegistry().registered_name(typ)
+
+
+def _referred(name: str, types: tuple[type, ...], value: Any) -> str:
+    """The id of the object which the reference field name, to types, is compared with. It may be given as the object,
+    its id or its id's text. Raises TypeError if it is none of those, or of a type the field does not refer to"""
+    try:
+        if isinstance(value, Persistable):
+            object_id = value.object_id
+        else:
+            object_id = PersistableId.parse(value) if isinstance(value, str) else value
+        typ = object_id.typ
+    except (AttributeError, UnregisteredTypeError):
+        raise TypeError(
+            f"Cannot compare {value!r} with {name}: it is neither an object nor an object's id"
+        ) from None
+    # By name as well: a class which has been redefined, as in a notebook, is no subclass of the one it replaced
+    if not issubclass(typ, types) and object_id.registered_name not in _registered(
+        types
+    ):
+        names = " | ".join(t.__qualname__ for t in types)
+        raise TypeError(f"Cannot compare {object_id} with {name}: it refers to {names}")
+    return str(object_id)
+
+
 def _value(
     arrow: ArrowConverter, name: str, hint: Any, value: Any, as_json: bool
 ) -> Any:
@@ -219,8 +251,7 @@ def _value(
         return None
     held = _held(hint)
     if held.reference:
-        # Or its id
-        return str(value.object_id if isinstance(value, Persistable) else value)
+        return _referred(name, held.types, value)
     if held.types:
         names = " | ".join(t.__qualname__ for t in held.types)
         raise TypeError(

@@ -1,5 +1,6 @@
 import datetime as dt
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -78,6 +79,8 @@ class BCustomer(Identifiable):
     opens: dt.time | None = None
     pair: tuple[int, str] = (0, "")
     nicknames: list[str] = field(default_factory=list)
+    aliases: Sequence[str] = ()
+    groups: AbstractSet[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -190,6 +193,8 @@ def test_schema_describes_each_field(explorer):
         "opens": Kind.TIME,
         "pair": Kind.OTHER,
         "nicknames": Kind.LIST,
+        "aliases": Kind.LIST,
+        "groups": Kind.LIST,
     }
     assert columns["name"].identifies and not columns["balance"].identifies
     assert columns["address"].type.refers_to == ("BAddress",)

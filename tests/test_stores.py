@@ -414,6 +414,31 @@ def test_a_time_with_no_time_zone_is_refused(store):
     assert Counterparty.read(store, name="Acme") == acme
 
 
+@dataclass(frozen=True)
+class NoFields:
+    pass
+
+
+@dataclass(frozen=True, kw_only=True)
+class HoldsNoFields(Identifiable):
+    name: IdField[str]
+    held: NoFields = NoFields()
+
+
+registry.register("HoldsNoFields", HoldsNoFields)
+
+
+def test_a_class_with_no_fields(store, store_kind):
+    holds = HoldsNoFields(name="a")
+    if store_kind in PARQUET:
+        # Which cannot hold one, and would say so less clearly
+        with pytest.raises(UnsupportedTypeError, match="NoFields'>: it has no fields"):
+            holds.write(store)
+    else:
+        holds.write(store)
+        assert HoldsNoFields.read(store, name="a") == holds
+
+
 def test_object_entry_time(store):
     node = Node(name="a")
     assert node.object_entry_time is None

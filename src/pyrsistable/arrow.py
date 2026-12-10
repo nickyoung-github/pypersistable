@@ -176,6 +176,10 @@ class ArrowConverter:
             return pa.list_(self.arrow_type(item_types.pop()))
 
         if origin in (dict, Mapping, frozendict):
+            if len(args) != 2:  # typing.Dict, on its own
+                raise UnsupportedTypeError(
+                    f"Unsupported {hint}: say what its keys and values are"
+                )
             key_type, item_type = (self.arrow_type(a) for a in args)
             if pa.types.is_nested(key_type):
                 # Converted to unhashable lists or dicts
@@ -191,6 +195,9 @@ class ArrowConverter:
             if (entry := self.__type_entry(hint)) is not None:
                 return entry[0]
             if (hints := self.struct_fields(hint)) is not None:
+                if not hints:
+                    # Which Parquet cannot hold, and says so only when a file is written
+                    raise UnsupportedTypeError(f"Unsupported {hint}: it has no fields")
                 return pa.struct(self.__arrow_fields(hints))
 
         raise UnsupportedTypeError(f"Unsupported type {hint}")

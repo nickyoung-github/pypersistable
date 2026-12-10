@@ -9,7 +9,8 @@ That is fine for thousands of objects, and too slow for millions: the stores can
 
 import datetime as dt
 import operator
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from types import NoneType, UnionType
@@ -38,7 +39,7 @@ from .explorer_model import LATEST, AsOf, Column, Kind, Op, ValueType
 from .persistable import _ID_ONLY, Persistable, _IdFieldIndicator
 from .persistable_id import PersistableId
 from .persistable_store import PersistableStore
-from .query import _held, _hints, _unwrapped, select
+from .query import _held, _hints, _registered, _unwrapped, select
 from .type_registry import TypeRegistry, UnregisteredTypeError
 from .typed_cache import type_adapter
 
@@ -98,20 +99,11 @@ def _value_type(hint: Any) -> ValueType:
             return simple(type(next(iter(origin)).value))
         if issubclass(origin, Mapping) and len(args) == 2:
             return made(Kind.MAP, keys=_value_type(args[0]), items=_value_type(args[1]))
-        if issubclass(origin, list | set | frozenset) and args:
-            return made(Kind.LIST, items=_value_type(args[0]))
-        if origin is tuple and len(args) == 2 and args[1] is Ellipsis:
+        # Of items of one type: which a tuple of given items is not
+        uniform = origin is not tuple or args[1:] == (Ellipsis,)
+        if issubclass(origin, Sequence | AbstractSet) and args and uniform:
             return made(Kind.LIST, items=_value_type(args[0]))
     return simple(origin)
-
-
-def _registered(types: tuple[type, ...]) -> Iterator[str]:
-    # The names the types are registered under, leaving out any that are not registered
-    for typ in types:
-        try:
-            yield TypeRegistry().registered_name(typ)
-        except UnregisteredTypeError:
-            pass
 
 
 def _columns(typ: type) -> tuple[Column, ...]:

@@ -443,6 +443,24 @@ def test_values_are_to_be_of_the_fields_type(db):
     assert names(db.exec(select(QParty).where(QParty.c.score > -1))) == {"Belgo", "USCo", "UKCo"}  # fmt: skip
 
 
+def test_references_compare_with_objects_they_may_refer_to(db):
+    """Or their ids: anything else could only find nothing, so is refused as a value of the wrong type is"""
+    for value in (US, US.object_id, str(US.object_id)):
+        assert names(db.exec(select(QTrade).where(QTrade.c.party == value))) == {"T1"}
+    assert names(db.exec(select(QTrade).where(col(QTrade.c.party).in_([US, UK])))) == {"T1", "T2"}  # fmt: skip
+
+    for value, message in (
+        (123, "Cannot compare 123 with party: it is neither an object nor"),
+        ("USCo", "Cannot compare 'USCo' with party: it is neither an object nor"),
+        (T1, "Cannot compare QTrade/.* with party: it refers to QParty"),
+        (str(T1.object_id), "with party: it refers to QParty"),
+    ):
+        with pytest.raises(TypeError, match=message):
+            db.exec(select(QTrade).where(QTrade.c.party == value))
+    with pytest.raises(TypeError, match="with party.parent: it refers to QParty"):
+        db.exec(select(QTrade).where(col(QTrade.c.party.parent).in_([BE, T1])))
+
+
 def test_collections_compare_whole(db):
     """As each store holds them: SQLStore as JSON, in which a tuple of given items is a list"""
     held = QKennel(key="a", tags=("b", "a"), pair=(1, "x"), by_name={"b": 1, "a": 2})

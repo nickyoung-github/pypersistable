@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import fields
 from decimal import Decimal
 from hashlib import sha256
+from itertools import batched
 from typing import Any
 
 import pyarrow as pa
@@ -42,7 +43,6 @@ from sqlalchemy import (
     insert,
     inspect,
     null,
-    or_,
     select,
     tuple_,
     type_coerce,
@@ -50,7 +50,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.sql.expression import ColumnElement, cast, column
+from sqlalchemy.sql.expression import ColumnElement, cast, column, quoted_name
 from sqlalchemy.types import TypeDecorator, TypeEngine
 
 from .arrow import ArrowConverter, UnsupportedTypeError
@@ -79,6 +79,11 @@ _UNKNOWN = "_unknown"
 _JSON = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
 # An object id, as a key: of bounded length, as some databases require
 _KEY = String(255)
+# The longest name a type may be registered under, for its objects' ids to fit: each is the name, a slash and a
+# hash of 128 characters
+_LONGEST_NAME = 126
+# The most ids given to a statement, each as a parameter or two: of which SQLite takes 32,766 and PostgreSQL 65,535
+_MOST_IDS = 10_000
 
 
 class _UTCDateTime(TypeDecorator):
@@ -221,6 +226,11 @@ class SQLStore(PersistableStoreBase):
 
             # Shortened, deterministically, if too long for the database, which may otherwise truncate it
             name = TypeRegistry[Persistable]().registered_name(typ)
+            if len(name) > _LONGEST_NAME:
+                raise ValueError(
+                    f"{name}: a type registered under a name of more than {_LONGEST_NAME} characters cannot be "
+                    "stored in an SQLStore, as its objects' ids would be too long to be keys"
+                )
             limit = self.__engine.dialect.max_identifier_length
             if len(encoded := name.encode()) > limit:
                 hashed = sha256(encoded).hexdigest()[:8]
@@ -232,6 +242,8 @@ class SQLStore(PersistableStoreBase):
                     _KEY if name == "_object_id" else _sql_type(arrow_type),
                     primary_key=name in ("_object_id", "_entry_time"),
                     info={"arrow_type": arrow_type},
+                    # As a field may be named with a word of the database's which sqlalchemy does not know to quote
+                    quote=True,
                 )
                 for name, arrow_type in {**record, **data}.items()
             )
@@ -284,7 +296,9 @@ class SQLStore(PersistableStoreBase):
         ]
         if typ in self.__earlier:
             # And those a later version of the type has added: which its records are told to hold
-            columns += [column(c) for c in persisted if c not in table.c]
+            columns += [
+                column(quoted_name(c, True)) for c in persisted if c not in table.c
+            ]
         return [
             self.__json(table, row._mapping)
             for row in conn.execute(query(table, columns))
@@ -351,7 +365,7 @@ class SQLStore(PersistableStoreBase):
         effective_time: dt.datetime,
         entry_time: dt.datetime,
     ) -> dict[type[Persistable], list[bytes]]:
-        def latest(ids: set[PersistableId]):
+        def latest(ids: Iterable[PersistableId]):
             def query(table: Table, columns: Sequence[ColumnElement]) -> Select:
                 where: list[ColumnElement[bool]] = [
                     table.c._object_id.in_([str(i) for i in ids])
@@ -375,7 +389,11 @@ class SQLStore(PersistableStoreBase):
         # A connection per read, as reads may run concurrently (see ReadBatch)
         with self.__engine.connect() as conn:
             return {
-                typ: self.__records(conn, typ, latest(ids))
+                typ: [
+                    record
+                    for some in batched(ids, _MOST_IDS)
+                    for record in self.__records(conn, typ, latest(some))
+                ]
                 for typ, ids in by_type.items()
             }
 
@@ -570,29 +588,40 @@ class SQLStore(PersistableStoreBase):
 
         replaced = {i: v for i, v in expected.items() if v is not None}
         unchecked = [i for i in ids if i not in expected]
-        existing = (
-            set(conn.scalars(select(key).where(key.in_(unchecked))))
-            if unchecked
-            else set()
-        )
-        if updating := [*replaced, *existing]:
-            matching = [key.in_(existing)]
-            if replaced:
-                matching.append(tuple_(key, version).in_(replaced.items()))
-            updated = conn.execute(
+        # A statement for each so many ids, as a database takes only so many parameters
+        existing = {
+            i
+            for some in batched(unchecked, _MOST_IDS)
+            for i in conn.scalars(select(key).where(key.in_(some)))
+        }
+        matching = [
+            *(key.in_(some) for some in batched(existing, _MOST_IDS)),
+            *(
+                tuple_(key, version).in_(some)
+                for some in batched(replaced.items(), _MOST_IDS)
+            ),
+        ]
+        updated = sum(
+            conn.execute(
                 update(latest)
-                .where(or_(*matching), version < entry_time)
+                .where(match, version < entry_time)
                 .values(_entry_time=entry_time)
             ).rowcount
-            if updated != len(updating):
-                current = conn.execute(
-                    select(key, version).where(key.in_(updating), version != entry_time)
+            for match in matching
+        )
+        if updated != len(existing) + len(replaced):
+            current = (
+                row
+                for some in batched([*replaced, *existing], _MOST_IDS)
+                for row in conn.execute(
+                    select(key, version).where(key.in_(some), version != entry_time)
                 )
-                raise WriteConflictError(
-                    "; ".join(
-                        f"{i} was written at {t}, during this write" for i, t in current
-                    )
+            )
+            raise WriteConflictError(
+                "; ".join(
+                    f"{i} was written at {t}, during this write" for i, t in current
                 )
+            )
 
         if new := [i for i in ids if expected.get(i) is None and i not in existing]:
             # Raises IntegrityError if any has since been written
