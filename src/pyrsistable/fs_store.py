@@ -656,7 +656,9 @@ class FSStore(PersistableStoreBase):
         )
 
         parquet = self.record_format is RecordFormat.Parquet
-        # Of the _data of each type's records, if Parquet: the fields persisted, in any file
+        # Whether to ask, before the query, what is persisted of each type it is of: see below
+        ask = False
+        # Of the _data of each type's records, if asked and Parquet: the fields persisted, in any file
         data_types: dict[type, pa.StructType] = {}
 
         with self._cursor() as conn:
@@ -694,6 +696,8 @@ class FSStore(PersistableStoreBase):
                         ),
                         sa.func.json_extract(json, "$._data").label("_data"),
                     ).subquery()
+                if not ask:
+                    return persisted
                 try:
                     schema = run(sa.select(persisted.c._data).limit(0)).to_arrow_table()
                 except duckdb.IOException:
@@ -744,24 +748,35 @@ class FSStore(PersistableStoreBase):
                     if get_origin(_unwrapped(hint)[0]) in (set, frozenset, AbstractSet):
                         return sa.func.list_sort(read)
                     return read
-                data_type = data_types[typ]
+                data_type = data_types.get(typ)
                 for name in path:
-                    if data_type.get_field_index(name) < 0:
-                        return sa.null()  # Added since any was written
+                    if data_type is not None:
+                        if data_type.get_field_index(name) < 0:
+                            return sa.null()  # Added since any was written
+                        data_type = data_type.field(name).type
                     column = sa.func.struct_extract(column, name)
-                    data_type = data_type.field(name).type
                 return self._queried(column, path, hint)
 
-            query = build(
-                typ,
-                conditions,
-                records,
-                field,
-                self._arrow,
-                effective_time,
-                entry_time,
-            )
-            return [] if query is None else [i for (i,) in run(query).fetchall()]
+            # First as if objects of every type are persisted, each with every field compared: as is usual, and is
+            # one statement. If duckdb refuses that, what is persisted is asked first, with a statement for each type
+            while True:
+                try:
+                    query = build(
+                        typ,
+                        conditions,
+                        records,
+                        field,
+                        self._arrow,
+                        effective_time,
+                        entry_time,
+                    )
+                    return (
+                        [] if query is None else [i for (i,) in run(query).fetchall()]
+                    )
+                except (duckdb.BinderException, duckdb.IOException):
+                    if ask:
+                        raise
+                    ask = True
 
     def _serialise(
         self, record: _DataRecord, context: dict[str, Any]

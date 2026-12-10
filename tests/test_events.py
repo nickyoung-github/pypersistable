@@ -29,6 +29,7 @@ from pyrsistable.events import (
     Timeline,
     Timelined,
 )
+from pyrsistable.fs_store import RecordFormat
 from pyrsistable.query import select
 from pyrsistable.sql_store import SQLStore
 
@@ -96,7 +97,7 @@ def on(day: int, hour: int = 9) -> dt.datetime:
     return dt.datetime(2022, 9, day, hour, tzinfo=UTC)
 
 
-@pytest.fixture(params=["Parquet", "Delta", "SQLite"])
+@pytest.fixture(params=["Parquet", "Json", "Delta", "SQLite"])
 def layer(request, tmp_path) -> Iterator[Callable[[str], PersistableStoreBase]]:
     """Returns a function that makes a new, separate store with the given name"""
     engines = []
@@ -105,6 +106,8 @@ def layer(request, tmp_path) -> Iterator[Callable[[str], PersistableStoreBase]]:
         if request.param == "SQLite":
             engines.append(create_engine(f"sqlite:///{tmp_path}/{name}.db"))
             return SQLStore(engines[-1])
+        if request.param == "Json":
+            return FSStore(f"file://{tmp_path}/{name}", record_format=RecordFormat.Json)
         kind = DeltaStore if request.param == "Delta" else FSStore
         return kind(f"file://{tmp_path}/{name}")
 
@@ -178,6 +181,23 @@ def test_states_of_a_class(store):
     with pytest.raises(TypeError, match="does not define any id fields"):
 
         class NoIds(Timelined[ECalendarState]): ...
+
+
+def test_a_new_subject_is_written_with_its_first_event(store, monkeypatch):
+    """In one write: so that neither is persisted without the other"""
+    written = []
+    write = store.write
+
+    def counted(objects, *args, **kwargs):
+        written.append({type(o).__name__ for o in objects})
+        write(objects, *args, **kwargs)
+
+    monkeypatch.setattr(store, "write", counted)
+    timeline = DEAL.timeline(store)
+    timeline.create({"terms": {"price": 98.5}})
+    timeline.amend({"terms": {"price": 99.0}})
+    assert written == [{"EDeal", "Created"}, {"Amended"}]
+    assert store.read([DEAL.object_id]) and timeline.state() == {"terms": {"price": 99.0}}  # fmt: skip
 
 
 def test_created_amended_and_removed(store):
