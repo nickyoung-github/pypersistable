@@ -65,7 +65,7 @@ from .persistable_store_base import (
     _DataRecord,
     _lost,
 )
-from .query import Member, build
+from .query import Member, as_json_holds, build
 from .reference import COLLECTOR, RESOLVER, ReferenceCollector, ReferenceResolver
 from .type_registry import TypeRegistry
 from .typed_cache import type_adapter
@@ -338,7 +338,7 @@ class SQLStore(PersistableStoreBase):
         for c in table.columns:
             if c.name not in _RECORD_FIELDS and (value := data.get(c.name)) is not None:
                 row[c.name] = (
-                    to_jsonable_python(value, bytes_mode="base64")
+                    as_json_holds(value)
                     if _is_json(c)
                     else self.__arrow.arrow_value(value, c.info["arrow_type"])
                 )

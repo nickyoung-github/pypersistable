@@ -6,6 +6,7 @@ import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
+from ipaddress import IPv4Address
 from typing import Annotated, Any, cast
 
 import pytest
@@ -117,6 +118,15 @@ class QKennel(Identifiable):
     breeds: frozenset[str] = frozenset()
 
 
+@dataclass(frozen=True, kw_only=True)
+class QMixed(Identifiable):
+    """Fields with no Arrow type, which a store holds as JSON if it can hold them"""
+
+    key: IdField[str]
+    either: int | str | None = None
+    address: IPv4Address | None = None
+
+
 @dataclass(frozen=True)
 class QTimed:
     city: str = "Ghent"
@@ -134,7 +144,17 @@ class QJson(Identifiable):
     address: QTimed = QTimed()
 
 
-for _typ in (QParty, QBroker, QTrade, QModel, QSlots, QValidating, QKennel, QJson):
+for _typ in (
+    QParty,
+    QBroker,
+    QTrade,
+    QModel,
+    QSlots,
+    QValidating,
+    QKennel,
+    QJson,
+    QMixed,
+):
     registry.register(_typ.__name__, _typ)
 
 # Stand-ins for the classes, whose attributes are the query columns of their fields
@@ -524,6 +544,39 @@ def test_what_json_holds_otherwise_cannot_be_compared(store, store_kind):
     # The rest of it can be
     assert store.exec(select(QJson).where(QJson.c.address.city == "Ghent")) == [QJson(key="a")]  # fmt: skip
     assert store.exec(select(QJson).where(QJson.c.key == "b")) == []
+
+
+def test_fields_held_as_json_compare_whole(store, store_kind):
+    """Those with no Arrow type, which Parquet cannot hold: a union, or a type Arrow has none for"""
+    if store_kind in PARQUET:
+        pytest.skip("Cannot hold them")
+    address = IPv4Address("10.0.0.1")
+    store.write(
+        [
+            QMixed(key="a", either=5, address=address),
+            QMixed(key="b", either="x"),
+            QMixed(key="c"),
+        ]
+    )
+    for condition, expected in (
+        (QMixed.c.either == 5, "a"),
+        (QMixed.c.either == "x", "b"),
+        (QMixed.c.either == "5", ""),
+        (QMixed.c.either != 5, "b"),
+        (col(QMixed.c.either).in_([5, "x"]), "ab"),
+        (col(QMixed.c.either).is_(None), "c"),
+        (col(QMixed.c.either).is_not(None), "ab"),
+        (QMixed.c.address == address, "a"),
+        ((QMixed.c.either == 5) & (QMixed.c.key == "a"), "a"),
+    ):
+        found = store.exec(select(QMixed).where(condition))
+        assert sorted(o.key for o in found) == list(expected)
+
+    # Not in order, which the JSON of values of several types has none of
+    with pytest.raises(UnsupportedTypeError, match="either can only be compared"):
+        store.exec(select(QMixed).where(col(QMixed.c.either) > 3))
+    with pytest.raises(TypeError, match="Cannot compare 5.5 with either"):
+        store.exec(select(QMixed).where(QMixed.c.either == 5.5))
 
 
 def test_objects_of_any_of_several_classes(db):

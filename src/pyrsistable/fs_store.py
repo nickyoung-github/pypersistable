@@ -646,7 +646,14 @@ class FSStore(PersistableStoreBase):
         # Lazily: queries need sqlalchemy, which FSStore otherwise does not
         import sqlalchemy as sa
 
-        from .query import Member, _held, _unwrapped, build, duckdb_sql
+        from .query import (
+            ComparedAsJson,
+            Member,
+            _held,
+            _unwrapped,
+            build,
+            duckdb_sql,
+        )
 
         parquet = self.record_format is RecordFormat.Parquet
         # Of the _data of each type's records, if Parquet: the fields persisted, in any file
@@ -705,7 +712,20 @@ class FSStore(PersistableStoreBase):
                     # within its value, whichever it is of
                     names = ("v" if isinstance(name, Member) else name for name in path)
                     held = _held(hint)
-                    arrow_type = self._arrow.arrow_type(hint)
+                    extracted = sa.func.json_extract(
+                        column,
+                        sa.literal(
+                            "$." + ".".join(f'"{name}"' for name in names),
+                            literal_execute=True,
+                        ),
+                    )
+                    try:
+                        arrow_type = self._arrow.arrow_type(hint)
+                    except UnsupportedTypeError:
+                        # Which Parquet could not hold: compared as the JSON it is, but for None, which is null
+                        null = sa.literal("null", literal_execute=True)
+                        whole = sa.func.nullif(sa.func.json(extracted), null)
+                        return sa.type_coerce(whole, ComparedAsJson())
                     if held.types and not held.reference:
                         read_as = "VARCHAR"  # An object: compared only with None
                     elif (read_as := _read_from_json(arrow_type)) is None:
@@ -714,14 +734,7 @@ class FSStore(PersistableStoreBase):
                             "holds otherwise"
                         )
                     read = sa.func.json_transform(
-                        sa.func.json_extract(
-                            column,
-                            sa.literal(
-                                "$." + ".".join(f'"{name}"' for name in names),
-                                literal_execute=True,
-                            ),
-                        ),
-                        sa.literal(f'"{read_as}"', literal_execute=True),
+                        extracted, sa.literal(f'"{read_as}"', literal_execute=True)
                     )
                     # In the order Parquet holds them in, and so that of what they are compared with: a map by its
                     # keys, and a set by its items. JSON holds them as they happened to be written

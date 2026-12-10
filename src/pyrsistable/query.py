@@ -10,6 +10,7 @@ hold an object of any of several classes, a DiscriminatedUnion or a Reference to
 
 import datetime as dt
 from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
@@ -17,6 +18,7 @@ from types import NoneType, UnionType
 from typing import Annotated, Any, Self, Union, cast, get_args, get_origin
 
 import sqlalchemy as sa
+from orjson import dumps
 from pydantic import ValidationError
 from pydantic_addons import DiscriminatedMarker, tag
 from pydantic_core import to_jsonable_python
@@ -26,6 +28,7 @@ from sqlalchemy.types import NullType
 
 from .arrow import (
     ArrowConverter,
+    UnsupportedTypeError,
     dataclass_fields,
     pydantic_fields,
     typed_dict_fields,
@@ -212,6 +215,41 @@ def col[T](field: T) -> sa.ColumnElement[T]:
     return cast(Any, field)
 
 
+class ComparedAsJson(sa.JSON):
+    """The type of a field which duckdb compares as the JSON it is held as. A value compared with it is given as the
+    text of its JSON, which duckdb reads as JSON too"""
+
+    cache_ok = True
+
+    def bind_expression(self, bindvalue: Any) -> Any:
+        return sa.func.json(bindvalue)
+
+
+# How a field with no Arrow type, which a store holds as JSON if it holds it at all, may be compared: whole
+_WHOLE = (
+    operators.eq,
+    operators.ne,
+    operators.in_op,
+    operators.not_in_op,
+    operators.is_,
+    operators.is_not,
+)
+
+
+def as_json_holds(value: Any) -> Any:
+    """A value as a store holds it in JSON, and as it is compared with what is held. The items of a set are put in a
+    fixed order, as a set has none of its own: so that equal sets are the same JSON"""
+    if isinstance(value, AbstractSet):
+        return sorted(map(as_json_holds, value), key=dumps)
+    if isinstance(value, Mapping):
+        # Its keys as pydantic makes them, which is not as it makes other values
+        keys = to_jsonable_python(dict.fromkeys(value), bytes_mode="base64")
+        return dict(zip(keys, map(as_json_holds, value.values()), strict=True))
+    if isinstance(value, list | tuple):
+        return [as_json_holds(item) for item in value]
+    return to_jsonable_python(value, bytes_mode="base64")
+
+
 def _registered(types: tuple[type, ...]) -> Iterator[str]:
     """The names the types are registered under, leaving out any that are not registered"""
     for typ in types:
@@ -267,7 +305,7 @@ def _value(
         ) from None
     if as_json:
         # As SQLStore writes what it holds as JSON: not as Arrow has it, which a tuple of given items is a struct in
-        return to_jsonable_python(value, bytes_mode="base64")
+        return as_json_holds(value)
     return arrow.arrow_value(value, arrow.arrow_type(hint))
 
 
@@ -311,6 +349,13 @@ def build(
 
     if (root := latest(typ)) is None:
         return None
+
+    def arrow_type(hint: Any) -> Any:
+        """A field's Arrow type: None if it has none, so is held as JSON by any store which holds it"""
+        try:
+            return arrow.arrow_type(hint)
+        except UnsupportedTypeError:
+            return None
 
     source: sa.FromClause = root
     # The latest records of the objects referenced, by the steps to the reference: None if none are persisted
@@ -383,7 +428,7 @@ def build(
                                 )
                             )
                 ways = onward
-            if len({str(arrow.arrow_type(hint)) for _, hint in found}) > 1:
+            if len({str(arrow_type(hint) or hint) for _, hint in found}) > 1:
                 raise TypeError(
                     f"{column.name} is of another type in each of the classes it may be a field of"
                 )
@@ -401,6 +446,15 @@ def build(
         return resolved[path]
 
     def replace(element: Any, **_: Any) -> Any:
+        if isinstance(element, sa.BinaryExpression) and element.operator not in _WHOLE:
+            for side in (element.left, element.right):
+                if isinstance(side, FieldColumn):
+                    hint = resolve(side)[1]
+                    if hint is not None and arrow_type(hint) is None:
+                        raise UnsupportedTypeError(
+                            f"{side.name} can only be compared for being equal, one of, or None: it is held as "
+                            f"JSON, as {hint} has no Arrow type"
+                        )
         if (
             isinstance(element, sa.BinaryExpression)
             and isinstance(right := element.right, sa.BindParameter)
@@ -419,11 +473,16 @@ def build(
             value: Any = element.value
             as_json = isinstance(column.type, sa.JSON)
             name = element.type.column.name
+
+            def compared(value: Any) -> Any:
+                value = _value(arrow, name, hint, value, as_json)
+                if isinstance(column.type, ComparedAsJson):
+                    return dumps(value).decode()
+                return value
+
             return sa.bindparam(
                 None,
-                [_value(arrow, name, hint, v, as_json) for v in value]
-                if element.expanding
-                else _value(arrow, name, hint, value, as_json),
+                [compared(v) for v in value] if element.expanding else compared(value),
                 type_=column.type,
                 expanding=element.expanding,
                 unique=True,

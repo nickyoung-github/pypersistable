@@ -421,6 +421,9 @@ SQLAlchemy generates the SQL. Note:
   floats and booleans can be compared
 - In SQLite, a collection is compared as the text of its JSON, so a `dict` is equal only to one with its keys in the
   same order
+- A field with no Arrow type, such as `int | str`, is stored as JSON by `SQLStore` and by an `FSStore` of JSON. It
+  can be compared for being equal, one of several values, or `None`. Any other comparison raises an
+  `UnsupportedTypeError`
 - In an `FSStore` of JSON, `duckdb` reads each field compared from the JSON, as the type Parquet would hold it as.
   A duration, bytes, a tuple of given items, and a collection of anything but plain values cannot be compared, and
   raise an `UnsupportedTypeError`. Every file of the type is read in full, as JSON has no statistics to skip by
