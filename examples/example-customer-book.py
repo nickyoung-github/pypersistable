@@ -1,7 +1,7 @@
 from dataclasses import dataclass  # noqa: N999
 from tempfile import TemporaryDirectory
 
-from pypersistable import (
+from pyrsistable import (
     FSStore,
     Identifiable,
     IdField,

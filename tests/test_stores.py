@@ -44,7 +44,7 @@ from pydantic import (
 )
 from pydantic_addons import Shared, frozendict
 
-from pypersistable import (
+from pyrsistable import (
     DiscriminatedUnion,
     Identifiable,
     IdField,

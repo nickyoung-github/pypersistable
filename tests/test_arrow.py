@@ -17,8 +17,8 @@ import pyarrow as pa
 import pytest
 from pydantic import BaseModel, NaiveDatetime
 
-from pypersistable import ArrowConverter, UnsupportedTypeError
-from pypersistable.arrow import holds_tuples, python_value, python_values
+from pyrsistable import ArrowConverter, UnsupportedTypeError
+from pyrsistable.arrow import holds_tuples, python_value, python_values
 
 
 @dataclass

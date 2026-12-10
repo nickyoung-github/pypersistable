@@ -1,4 +1,4 @@
-"""A store in a SQL database, using SQLAlchemy and Alembic: install pypersistable[sql]"""
+"""A store in a SQL database, using SQLAlchemy and Alembic: install pyrsistable[sql]"""
 
 import datetime as dt
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -97,7 +97,7 @@ class _UTCDateTime(TypeDecorator):
 
 
 # The collation by which SQLite compares Decimals, which it holds as text
-_DECIMALS = "pypersistable_decimals"
+_DECIMALS = "pyrsistable_decimals"
 
 
 def _compare_decimals(first: str, second: str) -> int:

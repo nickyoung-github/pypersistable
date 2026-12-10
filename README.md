@@ -1,6 +1,6 @@
-# pypersistable: low effort persistence of python objects
+# pyrsistable: low effort persistence of python objects
 
-`pypersistable` provides a mechanism for easily persisting python objects with as little boilerplate as possible. It is primarily aimed at object models defined using the standard library `dataclass`.
+`pyrsistable` provides a mechanism for easily persisting python objects with as little boilerplate as possible. It is primarily aimed at object models defined using the standard library `dataclass`.
 
 Any type that `pydantic.TypeAdapter` can handle (dataclasses, pydantic models etc.) can be made persistable.
 Objects are persisted as JSON or Parquet (with some caveats, see [Parquet](#parquet)). It could likely be extended
@@ -40,7 +40,7 @@ Persistable types must be registered with `TypeRegistry`, a singleton:
 
 ```python
 from pathlib import Path
-from pypersistable import TypeRegistry
+from pyrsistable import TypeRegistry
 
 TypeRegistry().register("Dog", Dog, root=Path("Animals"))
 ```
@@ -187,7 +187,7 @@ A nightly job to compact the timestamped files into a single file will improve r
 
 `FSStore` uses [fsspec](https://pypi.org/project/fsspec/), which supports a wide range of file systems.
 
-For S3, install `pypersistable[s3]`, which brings [s3fs](https://pypi.org/project/s3fs/). duckdb reads and writes
+For S3, install `pyrsistable[s3]`, which brings [s3fs](https://pypi.org/project/s3fs/). duckdb reads and writes
 the files itself, which is several times faster than reading them through fsspec. `compact()` uses s3fs to list
 the files and to remove those it has merged, which duckdb cannot do. duckdb uses the credentials and region in the
 environment, e.g. those of `AWS_PROFILE`, as s3fs does.
@@ -219,7 +219,7 @@ The path is within a document library or a drive. A duckdb secret says which one
 the secret once, and duckdb keeps it:
 
 ```python
-from pypersistable.sharepoint import connection
+from pyrsistable.sharepoint import connection
 
 connection().sql("""
     CREATE PERSISTENT SECRET (TYPE sharepoint, PROVIDER device_code,
@@ -231,7 +231,7 @@ connection().sql("""
 The [extension's documentation](https://github.com/DataZooDE/duckdb-sharepoint#authentication) describes the app
 registration this needs, and the other ways to sign in.
 
-The extension reads and writes files, but a store needs more than it gives. pypersistable adds:
+The extension reads and writes files, but a store needs more than it gives. pyrsistable adds:
 
 - **A file system over the extension**, so that a store's listings, its schema files and its compaction go through
   the extension too. No second driver or sign-in is needed
@@ -245,7 +245,7 @@ The extension reads and writes files, but a store needs more than it gives. pype
 - **More patience.** If Microsoft still refuses a request for there having been too many (HTTP 429) after the
   extension's own retries, it is made again after a wait, up to three times
 - **No telemetry.** The extension reports anonymously that it has been loaded, unless it is told not to.
-  pypersistable tells it not to, by setting `DATAZOO_DISABLE_TELEMETRY` in the process before loading it
+  pyrsistable tells it not to, by setting `DATAZOO_DISABLE_TELEMETRY` in the process before loading it
 
 Note:
 
@@ -256,7 +256,7 @@ Note:
 ### Writing
 
 ```python
-from pypersistable import FSStore, RecordFormat
+from pyrsistable import FSStore, RecordFormat
 
 # Parquet is the default
 store = FSStore("file:///users/hades/ObjectStore", record_format=RecordFormat.Parquet)
@@ -352,12 +352,12 @@ loaded = store.read([best_boy.object_id, blofeld.object_id])
 
 ### Querying
 `PersistableStore.exec` reads the objects of a type that meet conditions on their fields. Build the query with
-`select`, from `pypersistable.query` (install `pypersistable[sql]`). Each class has an attribute `c`, a stand-in for
+`select`, from `pyrsistable.query` (install `pyrsistable[sql]`). Each class has an attribute `c`, a stand-in for
 the class whose attributes are query columns, one for each field. The columns are SQLAlchemy's, so conditions are
 written and combined with its operators:
 
 ```python
-from pypersistable.query import col, columns, select
+from pyrsistable.query import col, columns, select
 
 store.exec(select(Address).where(Address.c.postcode == "HV1 1ZZ", Address.c.town == ""))
 store.exec(select(Customer).where(col(Customer.c.name).startswith("Blofeld")))
@@ -478,7 +478,7 @@ Declare the state as a `TypedDict` with `total=False`, so that a change to part 
 same type. A `Timelined` is an `Identifiable`, so give it id fields:
 
 ```python
-from pypersistable.events import Timelined
+from pyrsistable.events import Timelined
 
 
 class CalendarState(TypedDict, total=False):
@@ -571,7 +571,7 @@ Events are ordinary persisted objects, one class per action: `Created`, `Amended
 So both can be queried:
 
 ```python
-from pypersistable.events import Amended, Created, State
+from pyrsistable.events import Amended, Created, State
 
 named = store.exec(
     select(State[CalendarState]).where(lambda s: s.value.name == "London")
@@ -637,7 +637,7 @@ that holds one raises a `ValueError`. So does writing a `dict` with composite ke
 cannot represent.
 
 ### Parquet
->`ArrowConverter` (in `pypersistable.arrow`) can be used standalone: it does not depend on `Persistable` behaviour
+>`ArrowConverter` (in `pyrsistable.arrow`) can be used standalone: it does not depend on `Persistable` behaviour
 >and can be extended with user-defined custom behaviour. `persistable_arrow_converter()` returns one extended to handle
 >`Reference` and `DiscriminatedUnion` (see [Custom types](#custom-types))
 
@@ -682,7 +682,7 @@ Those added most recently take precedence. `persistable_arrow_converter()` retur
 from ipaddress import IPv4Address
 
 import pyarrow as pa
-from pypersistable import FSStore, persistable_arrow_converter
+from pyrsistable import FSStore, persistable_arrow_converter
 
 converter = persistable_arrow_converter()
 converter.add_type(IPv4Address, pa.string(), str)
@@ -694,7 +694,7 @@ Note this covers the Parquet schema only: pydantic must also be able to validate
 #### Classes which hold their own objects in Arrow
 A class may convert its own objects to Arrow tables, and make them from those tables, by having the methods of
 [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons)' `HeldInArrow`. The `@native` classes of
-[dataclass-native](https://github.com/nickyoung-github/dataclass-native) have them (`pypersistable[native]`
+[dataclass-native](https://github.com/nickyoung-github/dataclass-native) have them (`pyrsistable[native]`
 installs it). For such a class, `FSStore` (for Parquet) and `DeltaStore` ask the class itself for the data of its
 records, and for its objects, instead of using pydantic. The store converts between how the class holds each column
 and how the column is stored, which is as described above. This is faster (see [Performance](#performance)).
@@ -711,11 +711,11 @@ and how the column is stored, which is as described above. This is faster (see [
 - The JSON format and `SQLStore` store every class with pydantic
 
 ### SQL
-`SQLStore` (in `pypersistable.sql_store`: install `pypersistable[sql]`) stores objects in a SQL database, using
+`SQLStore` (in `pyrsistable.sql_store`: install `pyrsistable[sql]`) stores objects in a SQL database, using
 SQLAlchemy, and Alembic to add columns. It is tested with SQLite and PostgreSQL.
 
 ```python
-from pypersistable.sql_store import SQLStore
+from pyrsistable.sql_store import SQLStore
 from sqlalchemy import create_engine
 
 # Optionally, in a database schema of its own
@@ -753,12 +753,12 @@ Rows written before a field was added hold NULL in its column. NULL reads as the
 is listed in the row's `_nulls`. Changes within JSON columns are checked only by reading the latest object.
 
 ### Delta
-`DeltaStore` (in `pypersistable.delta_store`: install `pypersistable[delta]`) is an `FSStore` of Parquet whose files are
+`DeltaStore` (in `pyrsistable.delta_store`: install `pyrsistable[delta]`) is an `FSStore` of Parquet whose files are
 those of [Delta Lake](https://delta.io) tables, written with [delta-rs](https://delta-io.github.io/delta-rs/). It is
 tested on a local file system and on S3.
 
 ```python
-from pypersistable.delta_store import DeltaStore
+from pyrsistable.delta_store import DeltaStore
 
 store = DeltaStore("file:///users/hades/ObjectStore")
 store.compact()  # e.g. nightly
@@ -825,11 +825,11 @@ are measured:
 - **[`@native`][native] classes** of dataclass-native with the same fields,
   built for C++. For Parquet, the store asks these classes for their own Arrow tables (see
   [Classes which hold their own objects in Arrow](#classes-which-hold-their-own-objects-in-arrow))
-- **dataclass-native raw, without pypersistable**. The same objects are written to Parquet files, or to a file of
+- **dataclass-native raw, without pyrsistable**. The same objects are written to Parquet files, or to a file of
   JSON lines, and read back. Nothing works out object ids, keeps versions, checks for conflicts or answers queries,
   so this shows what a store adds
 
-Each time is the least of several runs, in milliseconds, with pypersistable 2.1, Python 3.13, duckdb 2.0 and
+Each time is the least of several runs, in milliseconds, with pyrsistable 2.1, Python 3.13, duckdb 2.0 and
 pyarrow 26 on an Apple M1 laptop in London. The stores that are read hold one file for each type, as they do after
 `compact()`. Where the store is, and how long one small request to it takes (the middle of 25):
 
@@ -866,7 +866,7 @@ the OneDrive for business are the least of three runs, and those on the personal
 | Read the 2,000 trades by id | 26 | 21 | 142 | 157 | 690 | 660 | 563 | 549 | 1,666 | 1,766 | 52 | 67 |
 | Read one trade by id | 7 | 5 | 122 | 142 | 607 | 622 | 501 | 579 | 1,715 | 1,771 | 0.7 | 2 |
 | Query for 50 of the trades by a field | | 10 | | 257 | | 1,172 | | 1,033 | | 3,592 | 7 | 11 |
-| **dataclass-native raw, without pypersistable** | | | | | | | | | | | | |
+| **dataclass-native raw, without pyrsistable** | | | | | | | | | | | | |
 | Write the 2,000 trades and their parties | 4 | 1 | 240 | 162 | 412 | 1,480 | 470 | 1,506 | 879 | 4,240 | | |
 | Read them back | 5 | 1 | 122 | 483 | 218 | 1,379 | 215 | 1,790 | 475 | 6,079 | | |
 
@@ -903,7 +903,7 @@ Three more things were measured separately, and matter more than the choice of f
   long to wait. Removing 60 files drew none, even 16 at once. Writing 450 files 8 at once and then removing them 8
   at once, about 2,300 requests in under two minutes, drew 36. The extension waited each out, the longest for 47
   seconds. In an earlier run of the same, one request was refused five times running and failed, which is what
-  pypersistable's own wait is for. A store makes its own requests one at a time
+  pyrsistable's own wait is for. A store makes its own requests one at a time
 
 SharePoint and a OneDrive for business answer in about a tenth of a second, which makes a store there usable. A
 personal OneDrive takes about half a second to answer each request, so everything there is two to three times
@@ -919,12 +919,12 @@ A store can be browsed in a web browser. The viewer shows a table for each type,
 is, the history of an object's versions, and the events of a `Timelined` object. Double-click a reference to go to
 the object it refers to.
 
-It has two parts. The service is part of `pypersistable`, and answers what a viewer asks of a store. The app runs in
+It has two parts. The service is part of `pyrsistable`, and answers what a viewer asks of a store. The app runs in
 the web browser, and asks it.
 
 You can write your own viewer, or integrate it into your own apps, by using `Explorer` (in
-`pypersistable.explorer_model`), which is everything the viewer asks of a store. `StoreExplorer` (in
-`pypersistable.explorer`) answers it from a store, for Python to call directly. The service answers it over HTTP,
+`pyrsistable.explorer_model`), which is everything the viewer asks of a store. `StoreExplorer` (in
+`pyrsistable.explorer`) answers it from a store, for Python to call directly. The service answers it over HTTP,
 and describes its requests at `/docs`.
 
 ### Trying it
@@ -938,10 +938,10 @@ uv run --extra test python examples/example-viewer.py
 It builds the app first if need be, which needs npm.
 
 ### The service
-Install `pypersistable[viewer]` and run the service from a script that has imported your classes:
+Install `pyrsistable[viewer]` and run the service from a script that has imported your classes:
 
 ```python
-from pypersistable.explorer_service import serve
+from pyrsistable.explorer_service import serve
 
 serve(store)  # At http://127.0.0.1:8000, until interrupted
 ```

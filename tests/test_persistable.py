@@ -23,15 +23,15 @@ from models import (
 from orjson import OPT_SORT_KEYS, dumps
 from pydantic import BaseModel, TypeAdapter, ValidationError, model_serializer
 
-from pypersistable import (
+from pyrsistable import (
     Identifiable,
     IdField,
     PersistableId,
     Unique,
     UnknownObjectError,
 )
-from pypersistable.persistable import Persistable
-from pypersistable.persistable_store import PersistableStore, ReadBatch
+from pyrsistable.persistable import Persistable
+from pyrsistable.persistable_store import PersistableStore, ReadBatch
 
 
 def expected_id(typ: type, payload: dict) -> PersistableId:

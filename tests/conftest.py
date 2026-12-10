@@ -10,18 +10,18 @@ from fsspec import url_to_fs
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from pypersistable import FSStore, PersistableStoreBase, RecordFormat, TypeRegistry
-from pypersistable.delta_store import DeltaStore
-from pypersistable.sharepoint import SharepointFileSystem
-from pypersistable.sql_store import SQLStore
+from pyrsistable import FSStore, PersistableStoreBase, RecordFormat, TypeRegistry
+from pyrsistable.delta_store import DeltaStore
+from pyrsistable.sharepoint import SharepointFileSystem
+from pyrsistable.sql_store import SQLStore
 
 # A PostgreSQL database to test SQLStore with too, e.g. postgresql+psycopg://postgres@localhost/postgres. Each test
 # uses its own schema in it
-POSTGRES_URL = os.environ.get("PYPERSISTABLE_TEST_POSTGRES_URL")
+POSTGRES_URL = os.environ.get("PYRSISTABLE_TEST_POSTGRES_URL")
 # Where to test FSStore and DeltaStore, in place of a local directory: e.g. s3://bucket/prefix, whose file system's
 # package and credentials are then needed, or sharepoint://folder, which needs a DuckDB secret (FSStore alone). Each test uses its own directory in it, which is deleted after. For the
 # tests of every store, in test_stores.py and test_query.py: the others look at the files of a local directory
-FS_URL = os.environ.get("PYPERSISTABLE_TEST_FS_URL")
+FS_URL = os.environ.get("PYRSISTABLE_TEST_FS_URL")
 STORE_KINDS = (
     "Json",
     "Parquet",

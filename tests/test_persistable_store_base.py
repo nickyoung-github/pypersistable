@@ -4,7 +4,7 @@ from typing import cast
 
 from models import Counterparty, Deal, TradingBook
 
-from pypersistable import PersistableStoreBase
+from pyrsistable import PersistableStoreBase
 
 
 class ListStore(PersistableStoreBase):

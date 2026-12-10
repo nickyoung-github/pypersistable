@@ -15,7 +15,7 @@ from models import registry
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
-from pypersistable import (
+from pyrsistable import (
     DiscriminatedUnion,
     Identifiable,
     IdField,
@@ -23,7 +23,7 @@ from pypersistable import (
     Reference,
     UnsupportedTypeError,
 )
-from pypersistable.query import FieldColumn, col, columns, select
+from pyrsistable.query import FieldColumn, col, columns, select
 
 
 class Sector(StrEnum):

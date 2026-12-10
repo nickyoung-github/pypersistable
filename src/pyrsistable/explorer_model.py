@@ -235,7 +235,7 @@ class EventKind(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class TimelineEvent:
-    """One event in a timeline. See pypersistable.events."""
+    """One event in a timeline. See pyrsistable.events."""
 
     object_id: str
     number: int

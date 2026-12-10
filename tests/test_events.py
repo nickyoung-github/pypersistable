@@ -11,15 +11,15 @@ from models import registry
 from pydantic import ValidationError
 from sqlalchemy import create_engine
 
-from pypersistable import (
+from pyrsistable import (
     FSStore,
     IdField,
     PersistableStoreBase,
     UnionStore,
     WriteConflictError,
 )
-from pypersistable.delta_store import DeltaStore
-from pypersistable.events import (
+from pyrsistable.delta_store import DeltaStore
+from pyrsistable.events import (
     Amended,
     Cancelled,
     Created,
@@ -29,8 +29,8 @@ from pypersistable.events import (
     Timeline,
     Timelined,
 )
-from pypersistable.query import select
-from pypersistable.sql_store import SQLStore
+from pyrsistable.query import select
+from pyrsistable.sql_store import SQLStore
 
 UTC = dt.UTC
 

@@ -23,7 +23,7 @@ from models import (
 )
 from pydantic_core import core_schema
 
-from pypersistable import (
+from pyrsistable import (
     FSStore,
     Identifiable,
     IdField,
@@ -34,8 +34,8 @@ from pypersistable import (
     UnsupportedTypeError,
     persistable_arrow_converter,
 )
-from pypersistable import fs_store as module
-from pypersistable.arrow import dataclass_fields
+from pyrsistable import fs_store as module
+from pyrsistable.arrow import dataclass_fields
 
 
 @pytest.fixture(params=list(RecordFormat), ids=lambda f: f.name)

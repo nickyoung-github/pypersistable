@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pypersistable import RegistrationError, TypeRegistry, UnregisteredTypeError
+from pyrsistable import RegistrationError, TypeRegistry, UnregisteredTypeError
 
 # TypeRegistry is a singleton, so each test registers its own types and names
 
@@ -42,7 +42,7 @@ class EntryPointTarget: ...
 
 def test_register_entry_point():
     registry = TypeRegistry()
-    entry_point = EntryPoint("target", f"{__name__}:EntryPointTarget", "pypersistable")
+    entry_point = EntryPoint("target", f"{__name__}:EntryPointTarget", "pyrsistable")
     registry.register("TestEntryPoint", entry_point)
     assert registry.get_type("TestEntryPoint") is EntryPointTarget
     assert registry.registered_name(EntryPointTarget) == "TestEntryPoint"

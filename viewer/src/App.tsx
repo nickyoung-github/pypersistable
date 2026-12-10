@@ -12,7 +12,7 @@ export function App() {
   return (
     <div className="app">
       <header className="top">
-        <h1>pypersistable viewer</h1>
+        <h1>pyrsistable viewer</h1>
         <AsOfBar route={route} onChange={navigate} />
       </header>
       <TypeList chosen={route.type} onChoose={(type) => navigate({ type, object: null, panel: null })} />

@@ -1,7 +1,7 @@
 
 
 [project]
-name = "pypersistable"
+name = "pyrsistable"
 description = "Persistable Python Object Model"
 authors = [
     {name = "Nick Young", email = "nick.young.github@gmail.com"}
@@ -65,14 +65,14 @@ native = [
 ]
 
 [project.urls]
-homepage = "https://github.com/nickyoung-github/pypersistable"
+homepage = "https://github.com/nickyoung-github/pyrsistable"
 
 [build-system]
 requires = ["setuptools>=64", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools_scm]
-version_file = "src/pypersistable/_version.py"
+version_file = "src/pyrsistable/_version.py"
 
 [dependency-groups]
 dev = [
@@ -83,13 +83,13 @@ dev = [
 
 [tool.ruff.lint.flake8-bugbear]
 # Which cannot be changed, so may be a default
-extend-immutable-calls = ["pydantic_addons.frozendict", "pypersistable.explorer_model.Query"]
+extend-immutable-calls = ["pydantic_addons.frozendict", "pyrsistable.explorer_model.Query"]
 
 [tool.pyright]
 include = ["src", "tests", "examples"]
 
 [tool.coverage.run]
-source = ["pypersistable"]
+source = ["pyrsistable"]
 branch = true
 omit = ["*/_version.py"]
 

@@ -1,4 +1,4 @@
-"""An event-sourced calendar, with local overrides on top of a central store. See pypersistable.events.
+"""An event-sourced calendar, with local overrides on top of a central store. See pyrsistable.events.
 
 An exchange's holiday calendar lives in a central store that we do not fully trust. We keep our own corrections in
 a local store placed in front of it, using a UnionStore. The example shows:
@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from tempfile import TemporaryDirectory
 from typing import TypedDict
 
-from pypersistable import FSStore, IdField, TypeRegistry, UnionStore
-from pypersistable.events import StoredTimeline, Timelined
+from pyrsistable import FSStore, IdField, TypeRegistry, UnionStore
+from pyrsistable.events import StoredTimeline, Timelined
 
 
 class CalendarState(TypedDict, total=False):

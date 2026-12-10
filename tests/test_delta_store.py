@@ -14,7 +14,7 @@ from deltalake.exceptions import CommitFailedError, DeltaError
 from deltalake.transaction import AddAction
 from models import Evolving, EvolvingBefore, Node, registry
 
-from pypersistable import (
+from pyrsistable import (
     Identifiable,
     IdField,
     IncompatibleSchemaError,
@@ -22,9 +22,9 @@ from pypersistable import (
     UnsupportedTypeError,
     WriteConflictError,
 )
-from pypersistable import delta_store as module
-from pypersistable.delta_store import DeltaStore
-from pypersistable.query import select
+from pyrsistable import delta_store as module
+from pyrsistable.delta_store import DeltaStore
+from pyrsistable.query import select
 
 
 @pytest.fixture
