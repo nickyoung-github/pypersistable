@@ -552,9 +552,9 @@ class StoredTimeline[T: Mapping[str, Any]]:
         timeline._set_object_entry_time((read and read.object_entry_time) or _NEVER)
         written = replace(event, timeline=timeline)
 
-        if kind is Created and not self.store.read([self.subject.object_id]):
-            self.store.write([self.subject], effective_time)
-        self.store.write([written], effective_time)
+        # With the subject, if this creates it: in one write, so that neither is persisted without the other
+        new = kind is Created and not self.store.read([self.subject.object_id])
+        self.store.write([*([self.subject] if new else []), written], effective_time)
         return cast(E, written)
 
 

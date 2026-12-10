@@ -23,6 +23,7 @@ from pyrsistable import (
     PersistableStoreBase,
     Reference,
     UnsupportedTypeError,
+    query,
 )
 from pyrsistable.query import FieldColumn, col, columns, select
 
@@ -279,10 +280,32 @@ def test_objects_are_as_read(db):
     assert found.object_entry_time is not None
 
 
-def test_nothing_persisted(store, store_kind):
-    if store_kind == "Json":
-        pytest.skip("Not supported")
+def test_nothing_persisted(store):
     assert store.exec(select(QParty).where(party.country == "USA")) == []
+
+
+def test_what_is_persisted_is_asked_only_if_a_query_is_refused(
+    db, store_kind, monkeypatch
+):
+    """Of files, a query is one statement, unless it is of a type none of which is persisted, or a field in no file"""
+    if store_kind not in ("Parquet", "Json"):
+        pytest.skip("Of files which duckdb finds for itself")
+    statements = []
+    duckdb_sql = query.duckdb_sql
+
+    def counted(statement):
+        statements.append(statement)
+        return duckdb_sql(statement)
+
+    monkeypatch.setattr(query, "duckdb_sql", counted)
+    # Of trades and, by reference, parties
+    assert names(db.exec(select(QTrade).where(trade.party.country == "USA"))) == {"T1"}
+    assert len(statements) == 1
+
+    # No broker is persisted
+    statements.clear()
+    assert db.exec(select(QTrade).where(trade.broker.name == "B")) == []
+    assert len(statements) > 1
 
 
 def test_latest_versions(db):
