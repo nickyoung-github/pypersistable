@@ -168,7 +168,9 @@ fails part way, never leaves a reference to an object that has not been written.
 type may get more than one file.
 
 Reading uses `duckdb` to read the stored Parquet/JSON files. Objects can be read by id from either format. Parquet
-stores can also be queried by the objects' fields (see [Querying](#querying)).
+stores can also be queried by the objects' fields (see [Querying](#querying)). `duckdb` writes the files too, by
+the same route and with the same credentials as it reads them. The exception is a local disk, which is written to
+directly. A file is only listed once it is whole.
 
 A nightly job to compact the timestamped files into a single file will improve read performance (see
 [Performance](#performance)). `store.compact()` does so, for each type.
@@ -177,26 +179,37 @@ A nightly job to compact the timestamped files into a single file will improve r
 - For Parquet, files are merged separately for each schema the type has been written with. A field added since then
   still reads as its default
 - A file of 256 MB or more is left as it is, so that all of a type's objects are not written again each time
+- `duckdb` merges the files, reading them as it writes, so they are not all held in memory at once
 - The merged files are then deleted. A read that had already listed one of them is made again, from the file they
   were merged into
-- Run it when nothing is being written. A file that is still being written cannot be read, and anything written
-  while files are being merged is left until next time
+- It is meant to be run when nothing is being written. Anything written while files are being merged is left until
+  next time
 
 `FSStore` uses [fsspec](https://pypi.org/project/fsspec/), which supports a wide range of file systems.
 
-For S3, install `pypersistable[s3]`, which brings [s3fs](https://pypi.org/project/s3fs/). Files are written through
-fsspec and read by duckdb itself, which is several times faster than reading them through fsspec. duckdb uses the
-credentials and region in the environment, e.g. those of `AWS_PROFILE`, as s3fs does.
+For S3, install `pypersistable[s3]`, which brings [s3fs](https://pypi.org/project/s3fs/). duckdb reads and writes
+the files itself, which is several times faster than reading them through fsspec. `compact()` uses s3fs to list
+the files and to remove those it has merged, which duckdb cannot do. duckdb uses the credentials and region in the
+environment, e.g. those of `AWS_PROFILE`, as s3fs does.
 
 duckdb installs its extensions for S3 when they are first used. If it cannot, or the store uses another endpoint,
-files are read through fsspec, as they are on any other file system. Where duckdb cannot download its extensions at
-that point, install them beforehand, e.g. when an image is built: `duckdb.install_extension("httpfs")` and
-`duckdb.install_extension("aws")`.
+files are read and written through fsspec, as they are on any other file system. Where duckdb cannot download its
+extensions at that point, install them beforehand, e.g. when an image is built:
+`duckdb.install_extension("httpfs")` and `duckdb.install_extension("aws")`.
 
 A store at a `sharepoint://` address is in a SharePoint document library or a OneDrive. duckdb reads and writes it
 itself, with its [sharepoint extension](https://duckdb.org/community_extensions/extensions/sharepoint), so no fsspec
 driver is needed. The extension is installed from duckdb's community repository when it is first used. It retries
 requests that Microsoft refuses for being too many, and keeps what it has read.
+
+To install the extension beforehand, e.g. when an image is built, so that nothing is fetched when a store is first
+used:
+
+```
+python -c "import duckdb; duckdb.install_extension('sharepoint', repository='community')"
+```
+
+It is installed for one version of duckdb and one user account, so run it again after upgrading duckdb.
 
 ```python
 store = FSStore("sharepoint://ObjectStore/prod")
@@ -237,8 +250,7 @@ The extension reads and writes files, but a store needs more than it gives. pype
 Note:
 
 - duckdb keeps a persistent secret in its secret directory, in plain text
-- A file is read and written whole. A removed file goes to the recycle bin, and a folder is left when its files
-  are removed
+- A file is written whole. A removed file goes to the recycle bin, and a folder is left when its files are removed
 - `DeltaStore` cannot be used there, as delta-rs does not read SharePoint
 
 ### Writing
