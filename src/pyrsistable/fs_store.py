@@ -3,6 +3,7 @@ import os
 import warnings
 from base64 import b64decode
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from enum import Enum, auto
 from functools import wraps
 from itertools import pairwise
@@ -125,6 +126,43 @@ def _filename(entry_time: dt.datetime) -> str:
 def _entry_time(filename: str) -> dt.datetime:
     # Of a file named by _filename, with an extension
     return dt.datetime.fromisoformat(filename.rpartition("-")[0].replace("~", ":"))
+
+
+# The duckdb types which read, from JSON, values of the Arrow types which Parquet holds them as
+_READ_FROM_JSON = {
+    pa.string(): "VARCHAR",
+    pa.bool_(): "BOOLEAN",
+    pa.int8(): "TINYINT",
+    pa.int16(): "SMALLINT",
+    pa.int32(): "INTEGER",
+    pa.int64(): "BIGINT",
+    pa.float32(): "FLOAT",
+    pa.float64(): "DOUBLE",
+    pa.date32(): "DATE",
+    pa.time64("us"): "TIME",
+}
+
+
+def _read_from_json(arrow_type: pa.DataType, within: bool = False) -> str | None:
+    """The duckdb type which reads, from JSON, a value which Parquet holds as arrow_type: within a collection, if
+    within. None if JSON holds such a value as something duckdb does not read as it. That is a duration, bytes, a tuple
+    of given items, and a collection of anything but plain values: whose own order could not be told"""
+    if (read_as := _READ_FROM_JSON.get(arrow_type)) is not None:
+        return read_as
+    if pa.types.is_decimal(arrow_type):
+        return f"DECIMAL({arrow_type.precision}, {arrow_type.scale})"
+    if pa.types.is_timestamp(arrow_type):
+        return "TIMESTAMPTZ" if arrow_type.tz else "TIMESTAMP"
+    if within:
+        return None
+    if pa.types.is_list(arrow_type):
+        item = _read_from_json(arrow_type.value_type, within=True)
+        return item and f"{item}[]"
+    if pa.types.is_map(arrow_type):
+        key = _read_from_json(arrow_type.key_type, within=True)
+        item = _read_from_json(arrow_type.item_type, within=True)
+        return key and item and f"MAP({key}, {item})"
+    return None
 
 
 def _drop_absent(value: Any, arrow_type: pa.DataType, file_type: pa.DataType) -> Any:
@@ -605,17 +643,13 @@ class FSStore(PersistableStoreBase):
         effective_time: dt.datetime,
         entry_time: dt.datetime,
     ) -> list[str]:
-        if self.record_format is not RecordFormat.Parquet:
-            raise NotImplementedError(
-                f"{self!r} does not support queries: only of Parquet"
-            )
-
         # Lazily: queries need sqlalchemy, which FSStore otherwise does not
         import sqlalchemy as sa
 
-        from .query import build, duckdb_sql
+        from .query import Member, _held, _unwrapped, build, duckdb_sql
 
-        # Of the _data of each type's records: the fields persisted, in any file
+        parquet = self.record_format is RecordFormat.Parquet
+        # Of the _data of each type's records, if Parquet: the fields persisted, in any file
         data_types: dict[type, pa.StructType] = {}
 
         with self._cursor() as conn:
@@ -627,9 +661,32 @@ class FSStore(PersistableStoreBase):
             def records(typ: type[Persistable]) -> "sa.FromClause | None":
                 if not (source := self._source(typ)):
                     return None
-                persisted = sa.func.read_parquet(
-                    source, sa.text("union_by_name = true")
-                ).table_valued("_object_id", "_effective_time", "_entry_time", "_data")
+                if parquet:
+                    persisted = sa.func.read_parquet(
+                        source, sa.text("union_by_name = true")
+                    ).table_valued(
+                        "_object_id", "_effective_time", "_entry_time", "_data"
+                    )
+                else:
+                    # Each record as the JSON it is, of which duckdb reads only what a query asks of it: see field
+                    (json,) = (
+                        sa.func.read_json_objects(source, sa.text("format = 'array'"))
+                        .table_valued("json")
+                        .c
+                    )
+                    persisted = sa.select(
+                        sa.func.json_extract_string(json, "$._object_id").label(
+                            "_object_id"
+                        ),
+                        *(
+                            sa.cast(
+                                sa.func.json_extract_string(json, f"$.{name}"),
+                                sa.TIMESTAMP(timezone=True),
+                            ).label(name)
+                            for name in ("_effective_time", "_entry_time")
+                        ),
+                        sa.func.json_extract(json, "$._data").label("_data"),
+                    ).subquery()
                 try:
                     schema = run(sa.select(persisted.c._data).limit(0)).to_arrow_table()
                 except duckdb.IOException:
@@ -642,7 +699,39 @@ class FSStore(PersistableStoreBase):
             def field(
                 latest: "sa.FromClause", typ: type, path: tuple[str, ...], hint: Any
             ) -> "sa.ColumnElement":
-                column, data_type = latest.c._data, data_types[typ]
+                column = latest.c._data
+                if not parquet:
+                    # Read from the JSON as the type Parquet would hold. Of a member of a DiscriminatedUnion, it is
+                    # within its value, whichever it is of
+                    names = ("v" if isinstance(name, Member) else name for name in path)
+                    held = _held(hint)
+                    arrow_type = self._arrow.arrow_type(hint)
+                    if held.types and not held.reference:
+                        read_as = "VARCHAR"  # An object: compared only with None
+                    elif (read_as := _read_from_json(arrow_type)) is None:
+                        raise UnsupportedTypeError(
+                            f"{self!r} cannot query {'.'.join(path)}: it is of type {arrow_type}, which JSON "
+                            "holds otherwise"
+                        )
+                    read = sa.func.json_transform(
+                        sa.func.json_extract(
+                            column,
+                            sa.literal(
+                                "$." + ".".join(f'"{name}"' for name in names),
+                                literal_execute=True,
+                            ),
+                        ),
+                        sa.literal(f'"{read_as}"', literal_execute=True),
+                    )
+                    # In the order Parquet holds them in, and so that of what they are compared with: a map by its
+                    # keys, and a set by its items. JSON holds them as they happened to be written
+                    if pa.types.is_map(arrow_type):
+                        entries = sa.func.list_sort(sa.func.map_entries(read))
+                        return sa.func.map_from_entries(entries)
+                    if get_origin(_unwrapped(hint)[0]) in (set, frozenset, AbstractSet):
+                        return sa.func.list_sort(read)
+                    return read
+                data_type = data_types[typ]
                 for name in path:
                     if data_type.get_field_index(name) < 0:
                         return sa.null()  # Added since any was written

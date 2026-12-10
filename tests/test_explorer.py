@@ -33,6 +33,7 @@ from pyrsistable.explorer_model import (
     Sort,
 )
 from pyrsistable.explorer_service import create_app
+from pyrsistable.fs_store import RecordFormat
 from pyrsistable.persistable_store import PersistableStore
 from pyrsistable.persistable_store_base import PersistableStoreBase
 from pyrsistable.sql_store import SQLStore
@@ -114,7 +115,7 @@ LONDON, PARIS = (
 BOXING, CHRISTMAS = dt.date(2022, 12, 26), dt.date(2022, 12, 25)
 
 
-@pytest.fixture(params=["Parquet", "SQLite"])
+@pytest.fixture(params=["Parquet", "Json", "SQLite"])
 def layer(request, tmp_path) -> Iterator[Callable[[str], PersistableStoreBase]]:
     engines = []
 
@@ -122,7 +123,9 @@ def layer(request, tmp_path) -> Iterator[Callable[[str], PersistableStoreBase]]:
         if request.param == "SQLite":
             engines.append(create_engine(f"sqlite:///{tmp_path}/{name}.db"))
             return SQLStore(engines[-1])
-        return FSStore(f"file://{tmp_path}/{name}")
+        return FSStore(
+            f"file://{tmp_path}/{name}", record_format=RecordFormat[request.param]
+        )
 
     yield make
     for engine in engines:

@@ -168,8 +168,8 @@ Files are written in an order in which objects follow those they reference. So a
 fails part way, never leaves a reference to an object that has not been written. If types reference each other, a
 type may get more than one file.
 
-Reading uses `duckdb` to read the stored Parquet/JSON files. Objects can be read by id from either format. Parquet
-stores can also be queried by the objects' fields (see [Querying](#querying)). `duckdb` writes the files too, by
+Reading uses `duckdb` to read the stored Parquet/JSON files. Objects can be read by id from either format, and
+queried by their fields (see [Querying](#querying)). `duckdb` writes the files too, by
 the same route and with the same credentials as it reads them. The exception is a local disk, which is written to
 directly. A file is only listed once it is whole.
 
@@ -409,8 +409,8 @@ Type checkers also reject the fields of an object that may be `None`, e.g. one h
 `Reference[Customer] | None`, and a field that not every class of a union has. Use `typing.cast`, or disable the
 check (pyright's `reportOptionalMemberAccess` and `reportAttributeAccessIssue`).
 
-Queries are supported by `SQLStore` and, for Parquet, by `FSStore`. Both build the same query, and SQLAlchemy
-generates the SQL. Note:
+Queries are supported by `SQLStore` and by `FSStore`, for Parquet and JSON. Both build the same query, and
+SQLAlchemy generates the SQL. Note:
 - A query sees a field that was added after an object was written as null, although reading the object gives the
   field's default
 - Only objects of the type itself are found, or followed by reference, not objects of its subclasses. Name each
@@ -421,6 +421,9 @@ generates the SQL. Note:
   floats and booleans can be compared
 - In SQLite, a collection is compared as the text of its JSON, so a `dict` is equal only to one with its keys in the
   same order
+- In an `FSStore` of JSON, `duckdb` reads each field compared from the JSON, as the type Parquet would hold it as.
+  A duration, bytes, a tuple of given items, and a collection of anything but plain values cannot be compared, and
+  raise an `UnsupportedTypeError`. Every file of the type is read in full, as JSON has no statistics to skip by
 
 ### Deleting
 `Persistable.del_` (or `PersistableStore.delete`) marks objects as deleted, as of an optional `effective_time`. It
