@@ -1,5 +1,7 @@
 import datetime as dt
+import os
 import warnings
+from base64 import b64decode
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from enum import Enum, auto
 from functools import wraps
@@ -327,10 +329,78 @@ class FSStore(PersistableStoreBase):
 
     def _file_type(self, path: str) -> pa.StructType:
         if (file_type := self.__file_types.get(path)) is None:
-            file_type = self.__file_types[path] = pa.struct(
-                pq.read_schema(path, filesystem=self._fs)
-            )
+            file_type = self.__file_types[path] = pa.struct(self.__noted(path)[path][0])
         return file_type
+
+    def __noted(self, *paths: str) -> dict[str, tuple[pa.Schema, str | None]]:
+        """The Arrow schema of each of some Parquet files, and the note of it which pyarrow leaves in a file it
+        writes: without which some types, such as a duration, are not told from what Parquet stores them as. duckdb
+        reads the notes from the ends of the files alone, all in one go. A file which another writer wrote may have
+        none: its schema is then as pyarrow reads the file"""
+        named = {self._duckdb_path(p): p for p in paths}
+        with self.__conn.cursor() as conn:
+            notes = conn.execute(
+                "SELECT file_name, value FROM parquet_kv_metadata(?) WHERE key = 'ARROW:schema'",
+                [list(named)],
+            ).fetchall()
+        # By the name duckdb gives a file back by, which is the name it was given: but one file needs no telling
+        noted = {name: note.decode() for name, note in notes}
+        if len(named) == 1 and notes:
+            noted = {next(iter(named)): notes[0][1].decode()}
+        return {
+            path: (
+                pa.ipc.read_schema(pa.BufferReader(b64decode(noted[name]))),
+                noted[name],
+            )
+            if name in noted
+            else (pq.read_schema(path, filesystem=self._fs), None)
+            for name, path in named.items()
+        }
+
+    def __target(self, path: str) -> str:
+        """A file for duckdb to write, as it is named in a COPY statement"""
+        return "'" + self._duckdb_path(path).replace("'", "''") + "'"
+
+    @property
+    def __whole(self) -> str:
+        """The option by which duckdb writes a local file under another name until it is whole, which no read
+        lists. Elsewhere a file is not there until it has all been sent"""
+        return ", USE_TMP_FILE true" if isinstance(self._fs, LocalFileSystem) else ""
+
+    def _put(self, path: str, data: bytes):
+        """Writes a file. Elsewhere than on a local disk, by duckdb: as it reads them, so by the same route and with
+        the same credentials"""
+        if isinstance(self._fs, LocalFileSystem):
+            # Straight to the disk, which is quicker than by duckdb. By another name until it is whole, which no
+            # read lists
+            partial = f"{path}.tmp"
+            with open(partial, "wb") as file:
+                file.write(data)
+            os.replace(partial, path)
+            return
+        with self.__conn.cursor() as conn:
+            conn.execute(
+                f"COPY (SELECT ?::BLOB) TO {self.__target(path)} (FORMAT blob)", [data]
+            )
+
+    def _get(self, path: str) -> bytes:
+        """Reads a file whole, by duckdb"""
+        with self.__conn.cursor() as conn:
+            return conn.execute(
+                "SELECT content FROM read_blob(?)", [self._duckdb_path(path)]
+            ).fetchall()[0][0]
+
+    def _list(self, pattern: str) -> list[str]:
+        """The files which match a pattern, as duckdb names them"""
+        if self.__reads_sharepoint():
+            # Its sharepoint extension lists every folder from the top of the drive down to find what a glob
+            # matches, where the store's file system keeps a list of the store's files
+            return [self._duckdb_path(f) for f in self._fs.glob(pattern)]
+        with self._cursor() as conn:
+            found = conn.execute(
+                "SELECT file FROM glob(?)", [self._duckdb_path(pattern)]
+            ).fetchall()
+        return sorted(f for (f,) in found)
 
     def _directory(self, typ: type[Persistable]) -> PurePosixPath:
         # Store root / TypeRegistry root / registered name
@@ -342,14 +412,13 @@ class FSStore(PersistableStoreBase):
         extension = "parquet" if self.record_format is RecordFormat.Parquet else "json"
         files = f"{self._directory(typ)!s}/**/*.{extension}"
         if self.__reads_sharepoint():
-            # Listed here, in one request, and given to duckdb by name: its sharepoint extension lists every folder
-            # from the top of the drive down to find what a glob matches
-            return [self._duckdb_path(f) for f in self._fs.glob(files)]
+            # Given to duckdb by name: see _list
+            return self._list(files)
         return self._duckdb_path(files)
 
     def _files(self, typ: type[Persistable]) -> list[str]:
         """The Parquet files of typ"""
-        return self._fs.glob(f"{self._directory(typ)}/**/*.parquet")
+        return self._list(f"{self._directory(typ)}/**/*.parquet")
 
     def _queried(
         self, column: "sa.ColumnElement", path: tuple[str, ...], hint: Any
@@ -424,7 +493,7 @@ class FSStore(PersistableStoreBase):
                 params=[files, *params],
             )
         except duckdb.IOException:
-            if not isinstance(files, str) or self._fs.glob(files):
+            if not isinstance(files, str) or self._list(files):
                 raise  # Not because nothing of this type has been persisted, e.g. a file could not be opened
             return []
 
@@ -550,7 +619,7 @@ class FSStore(PersistableStoreBase):
                 try:
                     schema = run(sa.select(persisted.c._data).limit(0)).to_arrow_table()
                 except duckdb.IOException:
-                    if not isinstance(source, str) or self._fs.glob(source):
+                    if not isinstance(source, str) or self._list(source):
                         raise
                     return None
                 data_types[typ] = schema.schema.field(0).type
@@ -660,8 +729,8 @@ class FSStore(PersistableStoreBase):
         """
         directory = self._directory(typ)
         schema = self._json_schema(typ)
-        versions = sorted(self._fs.glob(f"{directory}/*{_SCHEMA_SUFFIX}"))
-        recorded = (loads(self._fs.cat_file(v)) for v in reversed(versions))
+        versions = self._list(f"{directory}/*{_SCHEMA_SUFFIX}")
+        recorded = (loads(self._get(v)) for v in reversed(versions))
         if next(recorded, None) == schema:
             return
         if schema in recorded:
@@ -709,7 +778,7 @@ class FSStore(PersistableStoreBase):
 
         self._fs.makedirs(directory, exist_ok=True)
         filename = _filename(dt.datetime.now(dt.UTC))
-        self._fs.write_bytes(f"{directory / filename}{_SCHEMA_SUFFIX}", dumps(schema))
+        self._put(f"{directory / filename}{_SCHEMA_SUFFIX}", dumps(schema))
 
     def __lost(self, result: Any, record: _DataRecord) -> list[str]:
         """The fields of a JSON result which are not of the record it was validated as"""
@@ -740,33 +809,43 @@ class FSStore(PersistableStoreBase):
                 small.setdefault(PurePosixPath(path).parent, []).append(path)
 
         for directory, files in small.items():
-            # Fetched together, which is far quicker where they are far away
-            contents = self._fs.cat(files)
-            alike: dict[pa.StructType | None, list[tuple[str, Any]]] = {}
+            # The schemas of them all at once, which is far quicker where they are far away
+            if parquet and (unread := [f for f in files if f not in self.__file_types]):
+                for f, (schema, _) in self.__noted(*unread).items():
+                    self.__file_types[f] = pa.struct(schema)
+            alike: dict[pa.StructType | None, list[str]] = {}
             for f in files:
-                if parquet:
-                    read = pq.read_table(pa.BufferReader(contents[f]))
-                    alike.setdefault(pa.struct(read.schema), []).append((f, read))
-                else:
-                    alike.setdefault(None, []).append((f, loads(contents[f])))
+                alike.setdefault(self._file_type(f) if parquet else None, []).append(f)
 
             for same in alike.values():
                 if len(same) == 1:
                     continue
                 merged = directory / f"{_filename(dt.datetime.now(dt.UTC))}.{extension}"
-                # By another name until it is whole, which no read lists
-                partial = f"{merged}.partial"
-                if parquet:
-                    table = pa.concat_tables(read for _, read in same)
-                    pq.write_table(table, partial, filesystem=self._fs)
-                else:
-                    records = [r for _, read in same for r in read]
-                    self._fs.write_bytes(partial, dumps(records))
-                self._fs.mv(partial, str(merged))
-                self._fs.rm([f for f, _ in same])
-                for f, _ in same:
+                self.__merge(same, str(merged))
+                # Once the file they were merged into is there: so that each record is always in one or the other
+                self._fs.rm(same)
+                for f in same:
                     self.__file_types.pop(f, None)
                     self.__unknown.pop(f, None)
+
+    def __merge(self, files: list[str], merged: str):
+        """Has duckdb write the records of files, which are of one schema, as one file: reading them as it goes, so
+        without their all being held at once"""
+        sources = [self._duckdb_path(f) for f in files]
+        if self.record_format is RecordFormat.Parquet:
+            select, fmt = "SELECT * FROM read_parquet(?)", "parquet"
+            # pyarrow's note of the schema, without which duckdb would write e.g. a duration as a plain integer
+            if note := self.__noted(files[0])[files[0]][1]:
+                fmt += f", KV_METADATA {{'ARROW:schema': '{note}'}}"
+        else:
+            # Each record as it was written, not as duckdb would write it again
+            select = "SELECT encode('[' || string_agg(json, ',') || ']') FROM read_json_objects(?, format = 'array')"
+            fmt = "blob"
+        with self.__conn.cursor() as conn:
+            conn.execute(
+                f"COPY ({select}) TO {self.__target(merged)} (FORMAT {fmt}{self.__whole})",
+                [sources],
+            )
 
     def _write(
         self,
@@ -782,10 +861,9 @@ class FSStore(PersistableStoreBase):
             path = directory / _filename(entry_time)
 
             if self.record_format is RecordFormat.Parquet:
-                table = self._table(typ, records)
-                with pq.ParquetWriter(
-                    f"{path}.parquet", table.schema, filesystem=self._fs
-                ) as writer:
-                    writer.write_table(table)
+                # Made by pyarrow, so that a file is as it has always been: and written by duckdb
+                written = pa.BufferOutputStream()
+                pq.write_table(self._table(typ, records), written)
+                self._put(f"{path}.parquet", written.getvalue().to_pybytes())
             else:
-                self._fs.write_bytes(f"{path}.json", dumps(records))
+                self._put(f"{path}.json", dumps(records))
