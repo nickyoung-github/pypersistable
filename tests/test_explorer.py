@@ -17,9 +17,11 @@ from pypersistable import (
     Reference,
     TypeRegistry,
     UnionStore,
-    browse_service,
+    explorer_service,
 )
-from pypersistable.browse import (
+from pypersistable.events import Timelined
+from pypersistable.explorer import StoreExplorer
+from pypersistable.explorer_model import (
     LATEST,
     AsOf,
     EventKind,
@@ -29,12 +31,10 @@ from pypersistable.browse import (
     Query,
     Sort,
 )
-from pypersistable.browse_service import create_app
-from pypersistable.events import Timelined
+from pypersistable.explorer_service import create_app
 from pypersistable.persistable_store import PersistableStore
 from pypersistable.persistable_store_base import PersistableStoreBase
 from pypersistable.sql_store import SQLStore
-from pypersistable.store_browser import StoreBrowser
 
 
 class BTier(Enum):
@@ -153,24 +153,24 @@ def store(layer) -> PersistableStore:
 
 
 @pytest.fixture
-def browser(store) -> StoreBrowser:
-    return StoreBrowser(store)
+def explorer(store) -> StoreExplorer:
+    return StoreExplorer(store)
 
 
 def names(page) -> list[str]:
     return [row.values["name"] for row in page.rows]
 
 
-def test_types_are_those_registered_but_the_librarys_own(browser):
-    types = {t.name: t for t in browser.types()}
+def test_types_are_those_registered_but_the_librarys_own(explorer):
+    types = {t.name: t for t in explorer.types()}
     assert {"BAddress", "BCustomer", "BCalendar"} <= types.keys()
     assert not {"EventCreated", "EventTimeline", "BCalendarState"} & types.keys()
     assert types["BCalendar"].states == ("BCalendarState",)
     assert types["BCustomer"].states == ()
 
 
-def test_schema_describes_each_field(browser):
-    columns = {c.name: c for c in browser.schema("BCustomer").columns}
+def test_schema_describes_each_field(explorer):
+    columns = {c.name: c for c in explorer.schema("BCustomer").columns}
     kinds = {name: c.type.kind for name, c in columns.items()}
     assert kinds == {
         "name": Kind.TEXT,
@@ -201,14 +201,14 @@ def test_schema_describes_each_field(browser):
     assert (scores.keys.kind, scores.items.kind) == (Kind.TEXT, Kind.INTEGER)
 
     with pytest.raises(LookupError, match="No type is registered as Nothing"):
-        browser.schema("Nothing")
+        explorer.schema("Nothing")
     # A reference to a type which is not registered does not say what it refers to
-    other = browser.schema("BLoose").columns[1].type
+    other = explorer.schema("BLoose").columns[1].type
     assert (other.kind, other.refers_to, other.optional) == (Kind.REFERENCE, (), True)
 
 
-def test_schema_of_a_timelined_type_has_a_column_for_each_state(browser):
-    schema = browser.schema("BCalendar")
+def test_schema_of_a_timelined_type_has_a_column_for_each_state(explorer):
+    schema = explorer.schema("BCalendar")
     assert schema.states == ("BCalendarState",)
     name, state = schema.columns
     assert name.identifies and not name.state
@@ -218,8 +218,8 @@ def test_schema_of_a_timelined_type_has_a_column_for_each_state(browser):
     assert holidays.keys and holidays.keys.kind is Kind.DATE
 
 
-def test_objects_are_as_they_currently_are(browser, store):
-    page = browser.objects("BCustomer")
+def test_objects_are_as_they_currently_are(explorer, store):
+    page = explorer.objects("BCustomer")
     assert page.total == 3 and sorted(names(page)) == ["ann", "bob", "cat"]
     rows = {row.values["name"]: row for row in page.rows}
     # Our own copy of bob is in front of the back store's
@@ -237,12 +237,12 @@ def test_objects_are_as_they_currently_are(browser, store):
     assert page.as_of.entry_time and page.as_of.effective_time is None
 
 
-def test_objects_filtered_sorted_and_paged(browser):
+def test_objects_filtered_sorted_and_paged(explorer):
     def found(*filters: Filter, sort: tuple[Sort, ...] = (), **more) -> list[str]:
         # By name, unless the test sorts: otherwise they are in order of id
         sort = sort or (Sort(path=("name",)),)
         return names(
-            browser.objects("BCustomer", Query(filters=filters, sort=sort, **more))
+            explorer.objects("BCustomer", Query(filters=filters, sort=sort, **more))
         )
 
     by_balance = (Sort(path=("balance",)),)
@@ -315,50 +315,50 @@ def test_objects_filtered_sorted_and_paged(browser):
         "cat",
     ]
 
-    first = browser.objects("BCustomer", Query(sort=by_balance, limit=2))
+    first = explorer.objects("BCustomer", Query(sort=by_balance, limit=2))
     assert (names(first), first.total) == (["cat", "ann"], 3)
-    rest = browser.objects(
+    rest = explorer.objects(
         "BCustomer", Query(sort=by_balance, limit=2, offset=2, as_of=first.as_of)
     )
     assert (names(rest), rest.total, rest.as_of) == (["bob"], 3, first.as_of)
 
     with pytest.raises(NotImplementedError):
-        browser.objects("BCustomer", Query(deleted=True))
+        explorer.objects("BCustomer", Query(deleted=True))
 
 
-def test_later_pages_are_as_of_the_first(browser, store):
-    first = browser.objects("BCustomer", Query(limit=1))
+def test_later_pages_are_as_of_the_first(explorer, store):
+    first = explorer.objects("BCustomer", Query(limit=1))
     BCustomer(name="dan", address=LONDON, balance=Decimal(1)).write(store)
-    assert browser.objects("BCustomer").total == 4
-    assert browser.objects("BCustomer", Query(as_of=first.as_of)).total == 3
+    assert explorer.objects("BCustomer").total == 4
+    assert explorer.objects("BCustomer", Query(as_of=first.as_of)).total == 3
 
 
-def test_read_follows_a_reference(browser):
-    bob = browser.objects("BCustomer", Query(sort=(Sort(path=("name",)),))).rows[1]
-    address = browser.read(str(bob.values["address"]))
+def test_read_follows_a_reference(explorer):
+    bob = explorer.objects("BCustomer", Query(sort=(Sort(path=("name",)),))).rows[1]
+    address = explorer.read(str(bob.values["address"]))
     assert (address.type_name, address.timelines) == ("BAddress", ())
     assert address.values == {"code": "75001", "city": "Paris"}
     assert address.object_id == bob.values["address"]
 
     for missing in ("BAddress/nothing", "Nothing/x", "nothing"):
         with pytest.raises(LookupError, match=f"There is no object {missing}"):
-            browser.read(missing)
+            explorer.read(missing)
     # As of before it was written, it is not there
     before = AsOf(entry_time=address.version.entry_time - dt.timedelta(seconds=1))
     with pytest.raises(LookupError):
-        browser.read(address.object_id, before)
+        explorer.read(address.object_id, before)
 
 
-def test_history_is_every_version_newest_first(browser, store):
+def test_history_is_every_version_newest_first(explorer, store):
     bob = BCustomer.read(store, name="bob")
     object_id = str(bob.object_id)
     bob.del_(store)
     ours, deleted, theirs = (
-        browser.history(object_id)[1],
-        browser.history(object_id)[0],
-        browser.history(object_id)[2],
+        explorer.history(object_id)[1],
+        explorer.history(object_id)[0],
+        explorer.history(object_id)[2],
     )
-    assert len(browser.history(object_id)) == 3
+    assert len(explorer.history(object_id)) == 3
     assert deleted.version.deleted and deleted.changed == ()
     assert not ours.version.deleted and not theirs.version.deleted
     assert deleted.version.entry_time > ours.version.entry_time
@@ -375,20 +375,20 @@ def test_history_is_every_version_newest_first(browser, store):
     assert theirs.changed == ()
     assert theirs.values["tier"] == "base" and ours.values["tier"] == "gold"
     # As when reading from a UnionStore, the back store's copy is found once ours is deleted
-    assert browser.read(object_id).values["tier"] == "base"
+    assert explorer.read(object_id).values["tier"] == "base"
 
     # A deleted object can still be read: its version says that it is deleted. It is not listed
     dan = BCustomer(name="dan", address=LONDON, balance=Decimal(1))
     dan.write(store)
     dan.del_(store)
-    assert browser.read(str(dan.object_id)).version.deleted
-    assert "dan" not in names(browser.objects("BCustomer"))
+    assert explorer.read(str(dan.object_id)).version.deleted
+    assert "dan" not in names(explorer.objects("BCustomer"))
 
     with pytest.raises(LookupError):
-        browser.history("BCustomer/nothing")
+        explorer.history("BCustomer/nothing")
 
 
-def test_timelined_objects_show_their_states(browser, store):
+def test_timelined_objects_show_their_states(explorer, store):
     calendar = BCalendar(name="XLON")
     timeline = calendar.timeline(store)
     amended = timeline.amend({"holidays": {CHRISTMAS: "Christmas Day"}, "name": "A"})
@@ -397,7 +397,7 @@ def test_timelined_objects_show_their_states(browser, store):
     object_id = str(calendar.object_id)
 
     state = {"holidays": {"2022-12-26": "Boxing Day"}, "name": "A"}
-    page = browser.objects("BCalendar", Query(sort=(Sort(path=("name",)),)))
+    page = explorer.objects("BCalendar", Query(sort=(Sort(path=("name",)),)))
     assert [row.values for row in page.rows] == [
         {"name": "XLON", "BCalendarState": state},
         {"name": "XNYS", "BCalendarState": {"name": "B"}},
@@ -407,13 +407,13 @@ def test_timelined_objects_show_their_states(browser, store):
         filters=(Filter(path=("BCalendarState", "name"), op=Op.EQUALS, value="B"),),
         sort=(Sort(path=("BCalendarState", "holidays", "2022-12-26")),),
     )
-    assert names(browser.objects("BCalendar", by_state)) == ["XNYS"]
+    assert names(explorer.objects("BCalendar", by_state)) == ["XNYS"]
 
-    read = browser.read(object_id)
+    read = explorer.read(object_id)
     assert read.timelines == ("BCalendarState",)
     assert read.values == {"name": "XLON", "BCalendarState": state}
 
-    found = browser.timeline(object_id, "BCalendarState")
+    found = explorer.timeline(object_id, "BCalendarState")
     assert (found.object_id, found.of, found.state, found.cancelled) == (
         object_id,
         "BCalendarState",
@@ -434,7 +434,7 @@ def test_timelined_objects_show_their_states(browser, store):
 
     timeline.delete(removed)
     cancel = timeline.cancel()
-    found = browser.timeline(object_id, "BCalendarState")
+    found = explorer.timeline(object_id, "BCalendarState")
     assert found.cancelled and found.state["holidays"].keys() == {  # pyright: ignore
         "2022-12-25",
         "2022-12-26",
@@ -449,24 +449,24 @@ def test_timelined_objects_show_their_states(browser, store):
     entry_time = cancel.object_entry_time
     assert entry_time
     before = AsOf(entry_time=entry_time - dt.timedelta(microseconds=1))
-    assert not browser.timeline(object_id, "BCalendarState", before).cancelled
-    assert len(browser.timeline(object_id, "BCalendarState", before).events) == 4
+    assert not explorer.timeline(object_id, "BCalendarState", before).cancelled
+    assert len(explorer.timeline(object_id, "BCalendarState", before).events) == 4
 
     with pytest.raises(LookupError, match="has no Nothing"):
-        browser.timeline(object_id, "Nothing")
+        explorer.timeline(object_id, "Nothing")
     with pytest.raises(LookupError):
-        browser.timeline(str(LONDON.object_id), "BCalendarState")
+        explorer.timeline(str(LONDON.object_id), "BCalendarState")
 
 
-def test_a_store_which_does_not_give_its_records(browser):
+def test_a_store_which_does_not_give_its_records(explorer):
     with pytest.raises(NotImplementedError, match="does not give its records"):
         PersistableStore().read_records([LONDON.object_id])
 
 
-def test_service_answers_each_request(browser, tmp_path):
+def test_service_answers_each_request(explorer, tmp_path):
     (tmp_path / "viewer").mkdir()
     (tmp_path / "viewer" / "index.html").write_text("<p>The viewer</p>")
-    client = TestClient(create_app(browser, tmp_path / "viewer"))
+    client = TestClient(create_app(explorer, tmp_path / "viewer"))
 
     types = client.get("/api/types").json()
     assert {"name": "BCalendar", "states": ["BCalendarState"]} in types
@@ -529,7 +529,7 @@ def test_serve_runs_the_service_for_a_store(store, monkeypatch):
     monkeypatch.setattr(
         "uvicorn.run", lambda app, host, port: ran.update(app=app, at=(host, port))
     )
-    browse_service.serve(store, port=8123)
+    explorer_service.serve(store, port=8123)
     assert ran["at"] == ("127.0.0.1", 8123)
     assert TestClient(ran["app"]).get("/api/types").status_code == 200
     assert LATEST == AsOf()

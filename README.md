@@ -31,7 +31,6 @@ to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
   - [Trying it](#trying-it)
   - [The service](#the-service)
   - [The app](#the-app)
-  - [A viewer of your own](#a-viewer-of-your-own)
 
 ## Defining persistable objects
 
@@ -837,6 +836,11 @@ the object it refers to.
 It has two parts. The service is part of `pypersistable`, and answers what a viewer asks of a store. The app runs in
 the web browser, and asks it.
 
+You can write your own viewer, or integrate it into your own apps, by using `Explorer` (in
+`pypersistable.explorer_model`), which is everything the viewer asks of a store. `StoreExplorer` (in
+`pypersistable.explorer`) answers it from a store, for Python to call directly. The service answers it over HTTP,
+and describes its requests at `/docs`.
+
 ### Trying it
 [examples/example-viewer.py](examples/example-viewer.py) makes a store of sample objects, starts the service and
 opens the viewer on it. From the repository's root:
@@ -851,7 +855,7 @@ It builds the app first if need be, which needs npm.
 Install `pypersistable[viewer]` and run the service from a script that has imported your classes:
 
 ```python
-from pypersistable.browse_service import serve
+from pypersistable.explorer_service import serve
 
 serve(store)  # At http://127.0.0.1:8000, until interrupted
 ```
@@ -875,31 +879,5 @@ from pathlib import Path
 
 serve(store, viewer=Path("viewer/dist"))
 ```
-
-### A viewer of your own
-`Browser` (in `pypersistable.browse`) is everything a viewer may ask of a store, and the shapes of the answers,
-which are plain data in JSON form. It never needs the classes of the objects. `StoreBrowser` (in
-`pypersistable.store_browser`) answers from a store. A viewer written in Python calls it directly:
-
-```python
-from pypersistable.store_browser import StoreBrowser
-
-browser = StoreBrowser(store)
-page = browser.objects("Dog")
-```
-
-Any other viewer asks the service, which has a request for each method:
-
-| `Browser` method | Request |
-|---|---|
-| `types()` | `GET /api/types` |
-| `schema(type_name)` | `GET /api/types/{type_name}` |
-| `objects(type_name, query)` | `POST /api/types/{type_name}/objects`, with the query as its body |
-| `read(object_id, as_of)` | `GET /api/object?id={object_id}` |
-| `history(object_id)` | `GET /api/object/history?id={object_id}` |
-| `timeline(object_id, of, as_of)` | `GET /api/object/timeline?id={object_id}&of={of}` |
-
-An object id is a parameter, not part of the path, because it contains a `/`. The times of an `as_of` are the
-parameters `effective_time` and `entry_time`.
 
 [native]: https://pypi.org/project/dataclass-native/

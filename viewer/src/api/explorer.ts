@@ -29,9 +29,9 @@ export const LATEST: AsOf = { effective_time: null, entry_time: null };
 
 /**
  * Everything the viewer asks of a store. The viewer only ever talks to one of these, so it does not care whether
- * the answers come over HTTP (HttpBrowser) or, hosted inside a Python application, from a direct call.
+ * the answers come over HTTP (HttpExplorer) or, hosted inside a Python application, from a direct call.
  */
-export interface Browser {
+export interface Explorer {
   types(): Promise<TypeSummary[]>;
   schema(typeName: string): Promise<TypeSchema>;
   objects(typeName: string, query?: Query): Promise<Page>;
@@ -40,8 +40,8 @@ export interface Browser {
   timeline(objectId: string, of: string, asOf?: AsOf): Promise<Timeline>;
 }
 
-/** A Browser that asks pypersistable's web service */
-export class HttpBrowser implements Browser {
+/** A Explorer that asks pypersistable's web service */
+export class HttpExplorer implements Explorer {
   constructor(private readonly base = "/api") {}
 
   private async request<T>(path: string, params: Record<string, string | null | undefined> = {}, body?: unknown) {

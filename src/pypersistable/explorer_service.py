@@ -1,9 +1,9 @@
-"""A web service for viewers of a store. Each method of a Browser (see browse) is one request, under /api.
+"""A web service for viewers of a store. Each method of a Explorer (see explorer_model) is one request, under /api.
 
 Install pypersistable[viewer]. Run it from a script of your own, which has imported the classes of the objects
 in the store:
 
-    from pypersistable.browse_service import serve
+    from pypersistable.explorer_service import serve
 
     serve(store)
 """
@@ -17,8 +17,8 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import browse
-from .browse import AsOf, Browser
+from . import explorer_model
+from .explorer_model import AsOf, Explorer
 from .persistable_store import PersistableStore
 
 # An object id is a parameter named id, as it contains a "/" and so cannot be part of the path
@@ -26,8 +26,8 @@ _Id = Annotated[str, Query(alias="id")]
 _Time = Annotated[dt.datetime | None, Query()]
 
 
-def create_app(browser: Browser, viewer: Path | None = None) -> FastAPI:
-    """The service for one Browser.
+def create_app(explorer: Explorer, viewer: Path | None = None) -> FastAPI:
+    """The service for one Explorer.
 
     viewer: the folder holding a built viewer app, to serve from the same address.
     """
@@ -47,40 +47,42 @@ def create_app(browser: Browser, viewer: Path | None = None) -> FastAPI:
         return JSONResponse({"detail": str(error)}, status_code=501)
 
     @app.get("/api/types")
-    def types() -> tuple[browse.TypeSummary, ...]:
+    def types() -> tuple[explorer_model.TypeSummary, ...]:
         with lock:
-            return browser.types()
+            return explorer.types()
 
     @app.get("/api/types/{type_name}")
-    def schema(type_name: str) -> browse.TypeSchema:
+    def schema(type_name: str) -> explorer_model.TypeSchema:
         with lock:
-            return browser.schema(type_name)
+            return explorer.schema(type_name)
 
     @app.post("/api/types/{type_name}/objects")
-    def objects(type_name: str, query: browse.Query = browse.Query()) -> browse.Page:
+    def objects(
+        type_name: str, query: explorer_model.Query = explorer_model.Query()
+    ) -> explorer_model.Page:
         with lock:
-            return browser.objects(type_name, query)
+            return explorer.objects(type_name, query)
 
     @app.get("/api/object")
     def read(
         object_id: _Id, effective_time: _Time = None, entry_time: _Time = None
-    ) -> browse.StoredObject:
+    ) -> explorer_model.StoredObject:
         with lock:
-            return browser.read(
+            return explorer.read(
                 object_id, AsOf(effective_time=effective_time, entry_time=entry_time)
             )
 
     @app.get("/api/object/history")
-    def history(object_id: _Id) -> tuple[browse.Change, ...]:
+    def history(object_id: _Id) -> tuple[explorer_model.Change, ...]:
         with lock:
-            return browser.history(object_id)
+            return explorer.history(object_id)
 
     @app.get("/api/object/timeline")
     def timeline(
         object_id: _Id, of: str, effective_time: _Time = None, entry_time: _Time = None
-    ) -> browse.Timeline:
+    ) -> explorer_model.Timeline:
         with lock:
-            return browser.timeline(
+            return explorer.timeline(
                 object_id,
                 of,
                 AsOf(effective_time=effective_time, entry_time=entry_time),
@@ -100,6 +102,6 @@ def serve(
     """Runs the service for a store until interrupted. By default it can only be reached from this computer."""
     import uvicorn
 
-    from .store_browser import StoreBrowser
+    from .explorer import StoreExplorer
 
-    uvicorn.run(create_app(StoreBrowser(store), viewer), host=host, port=port)
+    uvicorn.run(create_app(StoreExplorer(store), viewer), host=host, port=port)

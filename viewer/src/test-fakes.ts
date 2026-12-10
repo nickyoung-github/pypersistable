@@ -1,5 +1,5 @@
-// A Browser for tests, which answers from a few objects held here
-import type { Browser, Change, Column, Page, Query, Row, StoredObject, Timeline, TypeSchema, ValueType, Version } from "./api/browser";
+// A Explorer for tests, which answers from a few objects held here
+import type { Explorer, Change, Column, Page, Query, Row, StoredObject, Timeline, TypeSchema, ValueType, Version } from "./api/explorer";
 
 const type = (kind: ValueType["kind"], more: Partial<ValueType> = {}): ValueType => ({
   kind,
@@ -63,7 +63,7 @@ export const ROWS: Record<string, Row[]> = {
 };
 
 /** Answers from SCHEMAS and ROWS, and keeps each query it was asked, for tests to look at */
-export class FakeBrowser implements Browser {
+export class FakeExplorer implements Explorer {
   queries: Query[] = [];
 
   private found(objectId: string): Row {

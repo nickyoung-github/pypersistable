@@ -209,7 +209,7 @@ export interface components {
         /**
          * Query
          * @description Which objects of a type to return, and in what order. The filtering, sorting and paging are done by the
-         *     Browser, so a viewer only ever holds the rows it is showing.
+         *     Explorer, so a viewer only ever holds the rows it is showing.
          */
         Query: {
             /**
@@ -345,7 +345,7 @@ export interface components {
         };
         /**
          * TypeSummary
-         * @description One type in the store, as listed by Browser.types.
+         * @description One type in the store, as listed by Explorer.types.
          */
         TypeSummary: {
             /** Name */

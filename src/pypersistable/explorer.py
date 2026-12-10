@@ -1,4 +1,4 @@
-"""StoreBrowser answers a viewer's requests (see browse) by reading a store.
+"""StoreExplorer answers a viewer's requests (see explorer_model) by reading a store.
 
 It reads through the store's own methods, so the classes of the objects must be registered in the process it runs
 in. That is what lets it work with every kind of store, with a UnionStore, and with Timelined objects.
@@ -18,8 +18,7 @@ from uuid import UUID
 
 from pydantic import JsonValue
 
-from . import browse
-from .browse import LATEST, AsOf, Column, Kind, Op, ValueType
+from . import explorer_model
 from .events import (
     Amended,
     Cancelled,
@@ -35,6 +34,7 @@ from .events import (
     _layers,
     _state,
 )
+from .explorer_model import LATEST, AsOf, Column, Kind, Op, ValueType
 from .persistable import _ID_ONLY, Persistable, _IdFieldIndicator
 from .persistable_id import PersistableId
 from .persistable_store import PersistableStore
@@ -142,8 +142,8 @@ def _json(obj: Persistable) -> _Values:
     )
 
 
-def _version(record: Any) -> browse.Version:
-    return browse.Version(
+def _version(record: Any) -> explorer_model.Version:
+    return explorer_model.Version(
         entry_time=record._entry_time,
         effective_time=record._effective_time,
         user=record._user,
@@ -176,7 +176,7 @@ def _comparable(value: JsonValue, kind: Kind) -> Any:
     return str(value) if isinstance(value, dict | list) else value
 
 
-def _meets(value: JsonValue, condition: browse.Filter, kind: Kind) -> bool:
+def _meets(value: JsonValue, condition: explorer_model.Filter, kind: Kind) -> bool:
     given = condition.value
     if condition.op is Op.IS_NULL:
         return value is None
@@ -198,7 +198,7 @@ def _meets(value: JsonValue, condition: browse.Filter, kind: Kind) -> bool:
         return False
 
 
-def _sort_key(sort: browse.Sort, columns: tuple[Column, ...]):
+def _sort_key(sort: explorer_model.Sort, columns: tuple[Column, ...]):
     # What to sort rows by for one Sort
     kind = _kind(columns, sort.path)
 
@@ -209,8 +209,8 @@ def _sort_key(sort: browse.Sort, columns: tuple[Column, ...]):
     return key
 
 
-class StoreBrowser(browse.Browser):
-    """Answers a viewer's requests by reading a store. See browse.Browser for what each method gives."""
+class StoreExplorer(explorer_model.Explorer):
+    """Answers a viewer's requests by reading a store. See explorer_model.Explorer for what each method gives."""
 
     def __init__(self, store: PersistableStore):
         self.store = store
@@ -239,21 +239,23 @@ class StoreBrowser(browse.Browser):
         # One state of a Timelined object, worked out from its events
         return _state(StoredTimeline(obj, state, self.store).active(*_times(as_of)))
 
-    def types(self) -> tuple[browse.TypeSummary, ...]:
+    def types(self) -> tuple[explorer_model.TypeSummary, ...]:
         """Every registered type, whether or not the store has objects of it. The library's own are left out."""
         types = (
             (name, TypeRegistry().get_type(name)) for name in TypeRegistry().names()
         )
         return tuple(
-            browse.TypeSummary(name=name, states=tuple(s.__name__ for s in _states(t)))
+            explorer_model.TypeSummary(
+                name=name, states=tuple(s.__name__ for s in _states(t))
+            )
             for name, t in types
             if issubclass(t, Persistable) and not issubclass(t, _INTERNAL)
         )
 
-    def schema(self, type_name: str) -> browse.TypeSchema:
+    def schema(self, type_name: str) -> explorer_model.TypeSchema:
         typ = self._type(type_name)
         states = _states(typ)
-        return browse.TypeSchema(
+        return explorer_model.TypeSchema(
             name=type_name,
             states=tuple(s.__name__ for s in states),
             columns=(
@@ -270,8 +272,8 @@ class StoreBrowser(browse.Browser):
         )
 
     def objects(
-        self, type_name: str, query: browse.Query = browse.Query()
-    ) -> browse.Page:
+        self, type_name: str, query: explorer_model.Query = explorer_model.Query()
+    ) -> explorer_model.Page:
         if query.deleted:
             raise NotImplementedError("Deleted objects cannot be listed yet")
         typ, columns = self._type(type_name), self.schema(type_name).columns
@@ -319,9 +321,9 @@ class StoreBrowser(browse.Browser):
         records = self.store.read_records(
             [o.object_id for o, _ in page], *_times(as_of)
         )
-        return browse.Page(
+        return explorer_model.Page(
             rows=tuple(
-                browse.Row(
+                explorer_model.Row(
                     object_id=str(obj.object_id),
                     version=_version(records[obj.object_id]),
                     values=values,
@@ -332,11 +334,11 @@ class StoreBrowser(browse.Browser):
             as_of=as_of,
         )
 
-    def read(self, object_id: str, as_of: AsOf = LATEST) -> browse.StoredObject:
+    def read(self, object_id: str, as_of: AsOf = LATEST) -> explorer_model.StoredObject:
         record = self._record(object_id, as_of)
         obj: Persistable = record._data
         states = _states(type(obj))
-        return browse.StoredObject(
+        return explorer_model.StoredObject(
             object_id=object_id,
             version=_version(record),
             values={
@@ -347,7 +349,7 @@ class StoreBrowser(browse.Browser):
             timelines=tuple(s.__name__ for s in states),
         )
 
-    def history(self, object_id: str) -> tuple[browse.Change, ...]:
+    def history(self, object_id: str) -> tuple[explorer_model.Change, ...]:
         parsed = self._record(object_id)._data.object_id
         # Each store's versions, found by reading as of just before the version found last
         records = []
@@ -361,7 +363,7 @@ class StoreBrowser(browse.Browser):
         records.sort(key=lambda r: r._entry_time, reverse=True)
         versions = [(r, _json(r._data)) for r in records]
         return tuple(
-            browse.Change(
+            explorer_model.Change(
                 object_id=object_id,
                 version=_version(record),
                 values=values,
@@ -376,7 +378,7 @@ class StoreBrowser(browse.Browser):
 
     def timeline(
         self, object_id: str, of: str, as_of: AsOf = LATEST
-    ) -> browse.Timeline:
+    ) -> explorer_model.Timeline:
         subject: Persistable = self._record(object_id)._data
         state = next((s for s in _states(type(subject)) if s.__name__ == of), None)
         if state is None:
@@ -385,16 +387,16 @@ class StoreBrowser(browse.Browser):
         events, active = stored.events(*_times(as_of)), stored.active(*_times(as_of))
         records = self.store.read_records([e.object_id for e in events])
         counted = set(map(_id, active))
-        return browse.Timeline(
+        return explorer_model.Timeline(
             object_id=object_id,
             of=of,
             state=_state(active),
             cancelled=any(isinstance(e, Cancelled) for e in active),
             events=tuple(
-                browse.TimelineEvent(
+                explorer_model.TimelineEvent(
                     object_id=_id(e),
                     number=e.number,
-                    kind=browse.EventKind(type(e).__name__.lower()),
+                    kind=explorer_model.EventKind(type(e).__name__.lower()),
                     version=_version(records[e.object_id]),
                     provisional=e.provisional,
                     active=_id(e) in counted,

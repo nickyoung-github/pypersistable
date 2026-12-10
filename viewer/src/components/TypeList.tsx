@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useBrowser } from "../context";
+import { useExplorer } from "../context";
 
 /** The types in the store, with a box to search them by name */
 export function TypeList({ chosen, onChoose }: { chosen: string | null; onChoose(typeName: string): void }) {
-  const browser = useBrowser();
-  const types = useQuery({ queryKey: ["types"], queryFn: () => browser.types() });
+  const explorer = useExplorer();
+  const types = useQuery({ queryKey: ["types"], queryFn: () => explorer.types() });
   const [search, setSearch] = useState("");
   const found = (types.data ?? []).filter((type) => type.name.toLowerCase().includes(search.toLowerCase()));
   return (

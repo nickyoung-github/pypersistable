@@ -2,8 +2,8 @@
 // one of its timelines.
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { typeOf, type AsOf, type Change, type TimelineEvent, type TypeSchema, type Values, type Version } from "../api/browser";
-import { useBrowser } from "../context";
+import { typeOf, type AsOf, type Change, type TimelineEvent, type TypeSchema, type Values, type Version } from "../api/explorer";
+import { useExplorer } from "../context";
 import { formatTime, formatValue, shortId } from "../format";
 import { ObjectTree, ValueTree } from "./ValueTree";
 
@@ -25,8 +25,8 @@ function Written({ version }: { version: Version }) {
 }
 
 function ValuesPanel({ objectId, schema, asOf, onOpen }: PanelProps) {
-  const browser = useBrowser();
-  const object = useQuery({ queryKey: ["read", objectId, asOf], queryFn: () => browser.read(objectId, asOf) });
+  const explorer = useExplorer();
+  const object = useQuery({ queryKey: ["read", objectId, asOf], queryFn: () => explorer.read(objectId, asOf) });
   if (object.error) return <div className="note error">{object.error.message}</div>;
   if (!object.data) return <div className="note">Loading…</div>;
   return (
@@ -41,8 +41,8 @@ const describe = (change: Change, first: boolean) =>
   change.version.deleted ? "Deleted" : first ? "First version" : `Changed ${change.changed.join(", ") || "nothing"}`;
 
 function HistoryPanel({ objectId, schema, asOf, onOpen }: PanelProps) {
-  const browser = useBrowser();
-  const history = useQuery({ queryKey: ["history", objectId], queryFn: () => browser.history(objectId) });
+  const explorer = useExplorer();
+  const history = useQuery({ queryKey: ["history", objectId], queryFn: () => explorer.history(objectId) });
   const [chosen, setChosen] = useState(0);
   if (history.error) return <div className="note error">{history.error.message}</div>;
   if (!history.data) return <div className="note">Loading…</div>;
@@ -76,10 +76,10 @@ function detail(event: TimelineEvent): string {
 }
 
 function TimelinePanel({ objectId, schema, asOf, onOpen, of }: PanelProps & { of: string }) {
-  const browser = useBrowser();
+  const explorer = useExplorer();
   const timeline = useQuery({
     queryKey: ["timeline", objectId, of, asOf],
-    queryFn: () => browser.timeline(objectId, of, asOf),
+    queryFn: () => explorer.timeline(objectId, of, asOf),
   });
   if (timeline.error) return <div className="note error">{timeline.error.message}</div>;
   if (!timeline.data) return <div className="note">Loading…</div>;
@@ -129,9 +129,9 @@ interface InspectorProps {
 }
 
 export function Inspector({ objectId, panel, asOf, onPanel, onOpen, onClose }: InspectorProps) {
-  const browser = useBrowser();
+  const explorer = useExplorer();
   const typeName = typeOf(objectId);
-  const schema = useQuery({ queryKey: ["schema", typeName], queryFn: () => browser.schema(typeName) });
+  const schema = useQuery({ queryKey: ["schema", typeName], queryFn: () => explorer.schema(typeName) });
   const tabs: [string | null, string][] = [
     [null, "Values"],
     ["history", "History"],

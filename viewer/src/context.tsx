@@ -1,12 +1,12 @@
 import { createContext, useContext } from "react";
-import type { Browser } from "./api/browser";
+import type { Explorer } from "./api/explorer";
 
-const BrowserContext = createContext<Browser | null>(null);
-export const BrowserProvider = BrowserContext.Provider;
+const ExplorerContext = createContext<Explorer | null>(null);
+export const ExplorerProvider = ExplorerContext.Provider;
 
-/** The Browser that answers the viewer's requests */
-export function useBrowser(): Browser {
-  const browser = useContext(BrowserContext);
-  if (!browser) throw new Error("There is no BrowserProvider above this component");
-  return browser;
+/** The Explorer that answers the viewer's requests */
+export function useExplorer(): Explorer {
+  const explorer = useContext(ExplorerContext);
+  if (!explorer) throw new Error("There is no ExplorerProvider above this component");
+  return explorer;
 }
