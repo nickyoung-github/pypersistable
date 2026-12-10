@@ -406,6 +406,7 @@ def test_a_time_with_no_time_zone_is_refused(store):
         lambda: store.read([acme.object_id], effective_time=naive),
         lambda: store.read([acme.object_id], entry_time=naive),
         lambda: store.read_records([acme.object_id], entry_time=naive),
+        lambda: store.read_versions([acme.object_id], entry_time=naive),
         lambda: store.exec(select(Counterparty), entry_time=naive),
     ):
         with pytest.raises(TypeError, match="has no time zone"):
@@ -437,6 +438,53 @@ def test_a_class_with_no_fields(store, store_kind):
     else:
         holds.write(store)
         assert HoldsNoFields.read(store, name="a") == holds
+
+
+def test_every_version_of_an_object(store):
+    acme = Counterparty(name="Acme", location="NW3")
+    other = Counterparty(name="Other")
+    store.write([acme, other])
+    for location in ("E1", "SW9"):
+        Counterparty(name="Acme", location=location).write(store)
+    Counterparty.read(store, name="Acme").del_(store)
+
+    # The latest first, the one which deleted it among them
+    ids = [acme.object_id, other.object_id, Counterparty(name="None").object_id]
+    versions = store.read_versions(iter(ids))
+    assert versions.keys() == {acme.object_id, other.object_id}
+    assert [v._data for v in versions[other.object_id]] == [other]
+    mine = versions[acme.object_id]
+    assert [(v._data.location, v._active) for v in mine] == [
+        ("SW9", False),
+        ("SW9", True),
+        ("E1", True),
+        ("NW3", True),
+    ]
+    assert [v._entry_time for v in mine] == sorted((v._entry_time for v in mine), reverse=True)  # fmt: skip
+    assert all(v._data.object_entry_time == v._entry_time for v in mine)
+    assert mine[0] == store.read_records([acme.object_id])[acme.object_id]
+
+    # As of a time, those written by then: none before any was
+    as_of = store.read_versions([acme.object_id], entry_time=mine[2]._entry_time)
+    assert [v._data.location for v in as_of[acme.object_id]] == ["E1", "NW3"]
+    before = mine[-1]._entry_time - dt.timedelta(seconds=1)
+    assert store.read_versions([acme.object_id], entry_time=before) == {}
+
+
+def test_versions_reference_the_latest_of_what_they_refer_to(store):
+    """As read gives them: what a version refers to is not kept as it then was"""
+    acme, book = Counterparty(name="Acme", location="NW3"), TradingBook(name="B")
+    Deal(deal_id="D", counterparty=acme, book=book).write(store)
+    moved = Counterparty(name="Acme", location="E1")
+    Deal(deal_id="D", counterparty=moved, book=book, backup=moved).write(store)
+
+    deal_id = Deal(deal_id="D", counterparty=acme, book=book).object_id
+    latest, first = store.read_versions([deal_id])[deal_id]
+    assert latest._data.backup == moved and first._data.backup is None
+    assert latest._data.counterparty == first._data.counterparty == moved
+    # But as it was at the time asked for
+    (first,) = store.read_versions([deal_id], entry_time=first._entry_time)[deal_id]
+    assert first._data.counterparty == acme
 
 
 def test_object_entry_time(store):

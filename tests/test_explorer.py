@@ -470,6 +470,8 @@ def test_timelined_objects_show_their_states(explorer, store):
 def test_a_store_which_does_not_give_its_records(explorer):
     with pytest.raises(NotImplementedError, match="does not give its records"):
         PersistableStore().read_records([LONDON.object_id])
+    with pytest.raises(NotImplementedError, match="does not give its records"):
+        PersistableStore().read_versions([LONDON.object_id])
 
 
 def test_service_answers_each_request(explorer, tmp_path):

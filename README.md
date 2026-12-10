@@ -452,6 +452,17 @@ Dog.read(store, name="Cerberus", entry_time=dt.datetime(2026, 1, 1, tzinfo=dt.UT
 Each object read or written records both times of its persisted version, as `object_effective_time` and
 `object_entry_time`.
 
+`read_versions` gives every version of each object, as of the times, the latest first:
+
+```python
+dog_id = best_boy.object_id
+for version in store.read_versions([dog_id])[dog_id]:
+    # The object as that version had it, when it was written, and whether it deleted the object
+    print(version._data, version._entry_time, version._active)
+```
+
+The objects a version references are their latest versions as of the times, as for any read.
+
 A time given to a store must have a time zone, e.g. `tzinfo=dt.UTC`. One without raises a `TypeError`, as it would
 mean a different moment to each store.
 

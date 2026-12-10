@@ -364,6 +364,7 @@ class SQLStore(PersistableStoreBase):
         by_type: dict[type[Persistable], set[PersistableId]],
         effective_time: dt.datetime,
         entry_time: dt.datetime,
+        every: bool = False,
     ) -> dict[type[Persistable], list[bytes]]:
         def latest(ids: Iterable[PersistableId]):
             def query(table: Table, columns: Sequence[ColumnElement]) -> Select:
@@ -375,6 +376,8 @@ class SQLStore(PersistableStoreBase):
                     where.append(table.c._effective_time <= effective_time)
                 if entry_time != dt.datetime.max:
                     where.append(table.c._entry_time <= entry_time)
+                if every:
+                    return select(*columns).where(*where)
                 rank = func.row_number().over(
                     partition_by=table.c._object_id,
                     order_by=table.c._entry_time.desc(),

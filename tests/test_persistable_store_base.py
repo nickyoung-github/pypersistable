@@ -14,7 +14,7 @@ class ListStore(PersistableStoreBase):
         super().__init__()
         self.records: dict[type, list[dict]] = {}
 
-    def _read(self, by_type, effective_time, entry_time):
+    def _read(self, by_type, effective_time, entry_time, every=False):
         ret = {}
         for typ, ids in by_type.items():
             latest = {}

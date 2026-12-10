@@ -73,6 +73,17 @@ class PersistableStore:
         (not _active). Unlike read, it finds deleted objects too."""
         raise NotImplementedError(f"{self!r} does not give its records")
 
+    def read_versions(
+        self,
+        object_ids: Iterable[PersistableId],
+        effective_time: dt.datetime = dt.datetime.max,
+        entry_time: dt.datetime = dt.datetime.max,
+    ) -> "dict[PersistableId, list[Any]]":
+        """Every version of each object, as of the times, the latest first. Each is a record, as read_records gives:
+        so those which deleted the object are among them. The objects which a version references are as read gives
+        them: their latest versions, as of the times. An object never written has no versions, and is left out."""
+        raise NotImplementedError(f"{self!r} does not give its records")
+
     @staticmethod
     def read_all(
         *reads: "Coroutine[Any, Any, Persistable]",
