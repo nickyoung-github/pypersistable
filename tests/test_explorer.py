@@ -20,7 +20,7 @@ from pyrsistable import (
     UnionStore,
     explorer_service,
 )
-from pyrsistable.events import Timelined
+from pyrsistable.events import Created, Timelined
 from pyrsistable.explorer import StoreExplorer
 from pyrsistable.explorer_model import (
     LATEST,
@@ -468,6 +468,41 @@ def test_timelined_objects_show_their_states(explorer, store):
         explorer.timeline(object_id, "Nothing")
     with pytest.raises(LookupError):
         explorer.timeline(str(LONDON.object_id), "BCalendarState")
+
+
+def test_events_are_read_together(explorer, store, monkeypatch):
+    """Not once for each object listed, nor more than once for a timeline"""
+    for name in ("XNYS", "XPAR", "XTKS"):
+        BCalendar(name=name).timeline(store).create({"name": name})
+    listed = len(explorer.objects("BCalendar").rows)
+    assert listed >= 3
+
+    queried = []
+
+    def counting(layer):
+        exec_ = layer.exec
+
+        def counted(statement, *args):
+            queried.append(statement.types)
+            return exec_(statement, *args)
+
+        return counted
+
+    for layer in store.layers:
+        monkeypatch.setattr(layer, "exec", counting(layer))
+
+    def of_events() -> int:
+        found = sum(Created in types for types in queried)
+        queried.clear()
+        return found
+
+    # Of each store: once for the calendars of a page, however many they are
+    assert len(explorer.objects("BCalendar").rows) == listed
+    assert of_events() == len(store.layers)
+    explorer.read(str(BCalendar(name="XNYS").object_id))
+    assert of_events() == len(store.layers)
+    explorer.timeline(str(BCalendar(name="XNYS").object_id), "BCalendarState")
+    assert of_events() == len(store.layers)
 
 
 def test_a_store_which_does_not_give_its_records(explorer):
