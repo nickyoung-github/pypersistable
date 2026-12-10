@@ -12,7 +12,7 @@ to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
   - [`TypeRegistry`](#typeregistry)
   - [`Persistable`](#persistable)
   - [`Reference`](#reference)
-  - [`DiscriminatedUnion`](#discriminatedunion)
+  - [Polymorphism](#polymorphism)
 - [Storing persistable objects](#storing-persistable-objects)
   - [Writing](#writing)
   - [Reading](#reading)
@@ -26,6 +26,7 @@ to handle `attrs`, [msgspec](https://pypi.org/project/msgspec) etc quite easily.
   - [Parquet](#parquet)
   - [SQL](#sql)
   - [Delta](#delta)
+- [Where it has been tested](#where-it-has-been-tested)
 - [Performance](#performance)
 - [Viewing persistable objects](#viewing-persistable-objects)
   - [Trying it](#trying-it)
@@ -113,23 +114,12 @@ Reading always resolves persisted references, loading them in one read per level
 holds the ids of the objects it references, so they are loaded before the object is validated. Its `__post_init__`
 (or `model_post_init`) therefore sees the referenced objects, just as it did when the object was first made.
 
-### `DiscriminatedUnion`
->`DiscriminatedUnion` works on all types, they do not need to be Persistable
-
-Polymorphism in persisted classes tends to work quite badly and should be avoided. Persistable objects
-often also get used in contexts where we need to know a schema, such as web services.
-`fastapi` based services, using pydantic models, are a good example.
+### Polymorphism
+Polymorphism in persisted classes tends to work quite badly is best avoided. Persistable objects
+often also get used in contexts where we need to know a schema, such as web services using OpenAPI.
 
 A better approach is to declare the valid types using a python `Union`. pydantic can try and infer the
-actual type on deserialisation but it can be preferable to indicate that explicitly. I got tired of trying to use
-half-baked implementations from Stack Overflow so I wrote `DiscriminatedUnion`, which does this by:
-- Adding a type specifier to the JSON schema
-- Wrapping the serialisation payload with that type specifier, as `{"t": specifier, "v": payload}` (the type's module
-  and qualified name - no need for the type registry as the union tells us the type)
-- Reading the type specifier from the deserialisation payload and selecting the appropriate type
-
-It now lives in [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons), which has no dependencies,
-so that other projects can serialise it the same way. `pypersistable` re-exports it.
+actual type on deserialisation but it can be preferable to indicate that explicitly. The recommended mechanism for this is `DiscriminatedUnion` from [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons).
 
 ```python
 @dataclass
@@ -138,7 +128,7 @@ class Kennel(Identifiable):
     pet: DiscriminatedUnion[Dog, Cat]
 ```
 
-`DiscriminatedUnion` can be combined with `__subclasses__` to implement a rather hacky polymorphism, with two
+`DiscriminatedUnion` can be combined with `__subclasses__` to implement a pseudo polymorphism, with two
 major caveats:
 1. Static type checkers like pyright do not like it as the type is determined at runtime
 2. You need to ensure that all subclasses of your base have been imported
@@ -203,6 +193,54 @@ duckdb installs its extensions for S3 when they are first used. If it cannot, or
 files are read through fsspec, as they are on any other file system. Where duckdb cannot download its extensions at
 that point, install them beforehand, e.g. when an image is built: `duckdb.install_extension("httpfs")` and
 `duckdb.install_extension("aws")`.
+
+A store at a `sharepoint://` address is in a SharePoint document library or a OneDrive. duckdb reads and writes it
+itself, with its [sharepoint extension](https://duckdb.org/community_extensions/extensions/sharepoint), so no fsspec
+driver is needed. The extension is installed from duckdb's community repository when it is first used. It retries
+requests that Microsoft refuses for being too many, and keeps what it has read.
+
+```python
+store = FSStore("sharepoint://ObjectStore/prod")
+```
+
+The path is within a document library or a drive. A duckdb secret says which one, and holds the credentials. Make
+the secret once, and duckdb keeps it:
+
+```python
+from pypersistable.sharepoint import connection
+
+connection().sql("""
+    CREATE PERSISTENT SECRET (TYPE sharepoint, PROVIDER device_code,
+        TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID '...',
+        SITE_URL 'https://contoso.sharepoint.com/sites/Sales')
+""")
+```
+
+The [extension's documentation](https://github.com/DataZooDE/duckdb-sharepoint#authentication) describes the app
+registration this needs, and the other ways to sign in.
+
+The extension reads and writes files, but a store needs more than it gives. pypersistable adds:
+
+- **A file system over the extension**, so that a store's listings, its schema files and its compaction go through
+  the extension too. No second driver or sign-in is needed
+- **A cheap listing.** The extension finds what a glob matches by listing every folder from the top of the library
+  down. Its list of a folder's changes, given nothing to start from, reads through the whole library. So a store
+  keeps a list of its own files and asks only for what has changed since, which is one request for each type read,
+  however many files the library holds
+- **Files by name.** duckdb is given the files to read by name, not as a glob, for the same reason
+- **Files that never change.** The extension is told that a store's files are never changed once written. It then
+  asks about each file once, not each time it is opened
+- **More patience.** If Microsoft still refuses a request for there having been too many (HTTP 429) after the
+  extension's own retries, it is made again after a wait, up to three times
+- **No telemetry.** The extension reports anonymously that it has been loaded, unless it is told not to.
+  pypersistable tells it not to, by setting `DATAZOO_DISABLE_TELEMETRY` in the process before loading it
+
+Note:
+
+- duckdb keeps a persistent secret in its secret directory, in plain text
+- A file is read and written whole. A removed file goes to the recycle bin, and a folder is left when its files
+  are removed
+- `DeltaStore` cannot be used there, as delta-rs does not read SharePoint
 
 ### Writing
 
@@ -748,9 +786,26 @@ store.compact()  # e.g. nightly
   that were read and written to here as before. Databricks writes times without their zone, and they are read as
   UTC
 
+## Where it has been tested
+
+| Store | Where | How |
+|---|---|---|
+| `FSStore`, JSON and Parquet | A local disk, on Linux and Windows | Every test, on each change |
+| | A local disk, on macOS | Every test, by hand |
+| | S3 | The tests which every store shares, and the measurements of [Performance](#performance), by hand |
+| | SharePoint: a site's document library | The tests which every store shares, and the measurements of Performance, by hand, at a `sharepoint://` address |
+| | OneDrive, business and personal | The measurements of Performance, by hand, at a `sharepoint://` address |
+| `DeltaStore` | A local disk, on Linux and Windows | Every test, on each change |
+| | S3 | The tests which every store shares, by hand |
+| | Databricks | Tables registered as external tables of Unity Catalog, and written to by it, by hand |
+| `SQLStore` | SQLite | Every test, on each change |
+| | PostgreSQL 16 | Every test of `SQLStore`, and the measurements of Performance, by hand |
+
+The SharePoint site and the OneDrive for business were those of a trial Microsoft 365 tenant.
+
 ## Performance
 
-The table shows `FSStore` writing and reading 2,000 trades, each of which refers to one of 50 parties. A trade has
+The table shows a store writing and reading 2,000 trades, each of which refers to one of 50 parties. A trade has
 seven fields: an id, a reference to its party, an enum, a float, an int, a date and an optional string. Four things
 are measured:
 
@@ -764,36 +819,45 @@ are measured:
   so this shows what a store adds
 
 Each time is the least of several runs, in milliseconds, with pypersistable 2.1, Python 3.13, duckdb 2.0 and
-pyarrow 26 on an Apple M1. The stores that are read hold one file for each type, as they do after `compact()`.
+pyarrow 26 on an Apple M1 laptop in London. The stores that are read hold one file for each type, as they do after
+`compact()`. Where the store is, and how long one small request to it takes (the middle of 25):
 
-- **S3**: the bucket and the laptop were both in London, where a small request to S3 takes about 30 ms
-- **OneDrive**: a personal OneDrive, reached through Microsoft Graph with the
-  [msgraphfs](https://pypi.org/project/msgraphfs/) driver for fsspec. A request takes 300 to 400 ms. These times
-  are the least of two runs
+| Where | The store | One request |
+|---|---|---:|
+| Local | `FSStore` on the laptop's own disk | |
+| S3 | `FSStore` in a bucket in London | 21 ms |
+| SharePoint | `FSStore` at a `sharepoint://` address, in a site's document library | 119 ms |
+| OneDrive, business | `FSStore` at a `sharepoint://` address, in a OneDrive of the same tenant | 109 ms |
+| OneDrive, personal | `FSStore` at a `sharepoint://` address, in a personal OneDrive | 560 ms |
+| SQLite | `SQLStore`, in a file on the laptop's own disk | |
+| PostgreSQL | `SQLStore`, in PostgreSQL 16 on the laptop itself | 0.1 ms |
 
-| Milliseconds to | JSON, local | Parquet, local | JSON, S3 | Parquet, S3 | JSON, OneDrive | Parquet, OneDrive |
-|---|---:|---:|---:|---:|---:|---:|
-| **Plain dataclasses** | | | | | | |
-| Write 2,000 new trades and their parties | 45 | 37 | 1,318 | 620 | 15,439 | 37,467 |
-| Write them again, unchanged | 75 | 46 | 204 | 170 | 12,067 | 34,211 |
-| Read the 2,000 trades by id | 26 | 26 | 164 | 150 | 8,910 | 34,190 |
-| Read one trade by id | 7 | 5 | 137 | 112 | 8,379 | 32,509 |
-| Query for 50 of the trades by a field | | 11 | | 259 | | 49,007 |
-| **pydantic models** | | | | | | |
-| Write 2,000 new trades and their parties | 46 | 40 | 1,338 | 619 | 14,379 | 38,462 |
-| Write them again, unchanged | 82 | 50 | 203 | 175 | 9,155 | 32,420 |
-| Read the 2,000 trades by id | 27 | 26 | 139 | 148 | 8,916 | 30,852 |
-| Read one trade by id | 6 | 5 | 121 | 120 | 9,271 | 31,101 |
-| Query for 50 of the trades by a field | | 11 | | 254 | | 52,153 |
-| **[`@native`][native] classes** | | | | | | |
-| Write 2,000 new trades and their parties | 44 | 32 | 1,346 | 608 | 15,051 | 35,446 |
-| Write them again, unchanged | 84 | 37 | 209 | 169 | 9,075 | 34,968 |
-| Read the 2,000 trades by id | 26 | 21 | 142 | 157 | 9,096 | 32,167 |
-| Read one trade by id | 7 | 5 | 122 | 142 | 8,368 | 37,016 |
-| Query for 50 of the trades by a field | | 10 | | 257 | | 61,144 |
-| **dataclass-native raw, without pypersistable** | | | | | | |
-| Write the 2,000 trades and their parties | 4 | 1 | 240 | 162 | 2,312 | 5,895 |
-| Read them back | 5 | 1 | 122 | 483 | 833 | 9,884 |
+SQLite and PostgreSQL were both run locally, so their times include none on a network. The times on SharePoint and
+the OneDrive for business are the least of three runs, and those on the personal OneDrive of two.
+
+| Milliseconds to | JSON, local | Parquet, local | JSON, S3 | Parquet, S3 | JSON, SharePoint | Parquet, SharePoint | JSON, OneDrive, business | Parquet, OneDrive, business | JSON, OneDrive, personal | Parquet, OneDrive, personal | SQLite | PostgreSQL |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Plain dataclasses** | | | | | | | | | | | | |
+| Write 2,000 new trades and their parties | 45 | 37 | 1,318 | 620 | 3,769 | 2,999 | 3,583 | 2,495 | 8,278 | 6,754 | 82 | 113 |
+| Write them again, unchanged | 75 | 46 | 204 | 170 | 786 | 664 | 649 | 614 | 1,760 | 1,605 | 88 | 114 |
+| Read the 2,000 trades by id | 26 | 26 | 164 | 150 | 658 | 593 | 546 | 600 | 1,717 | 1,596 | 51 | 75 |
+| Read one trade by id | 7 | 5 | 137 | 112 | 598 | 525 | 595 | 527 | 1,711 | 1,924 | 0.7 | 3 |
+| Query for 50 of the trades by a field | | 11 | | 259 | | 1,026 | | 963 | | 3,012 | 7 | 13 |
+| **pydantic models** | | | | | | | | | | | | |
+| Write 2,000 new trades and their parties | 46 | 40 | 1,338 | 619 | 3,954 | 3,021 | 2,855 | 2,334 | 9,485 | 6,666 | 81 | 113 |
+| Write them again, unchanged | 82 | 50 | 203 | 175 | 2,077 | 853 | 622 | 625 | 2,319 | 2,037 | 91 | 96 |
+| Read the 2,000 trades by id | 27 | 26 | 139 | 148 | 686 | 709 | 567 | 580 | 1,642 | 2,044 | 52 | 74 |
+| Read one trade by id | 6 | 5 | 121 | 120 | 632 | 620 | 532 | 552 | 1,398 | 1,934 | 0.7 | 2 |
+| Query for 50 of the trades by a field | | 11 | | 254 | | 1,149 | | 976 | | 2,739 | 7 | 12 |
+| **[`@native`][native] classes** | | | | | | | | | | | | |
+| Write 2,000 new trades and their parties | 44 | 32 | 1,346 | 608 | 3,062 | 2,848 | 2,910 | 2,956 | 8,783 | 7,267 | 84 | 119 |
+| Write them again, unchanged | 84 | 37 | 209 | 169 | 750 | 695 | 716 | 654 | 2,063 | 2,080 | 97 | 119 |
+| Read the 2,000 trades by id | 26 | 21 | 142 | 157 | 690 | 660 | 563 | 549 | 1,666 | 1,766 | 52 | 67 |
+| Read one trade by id | 7 | 5 | 122 | 142 | 607 | 622 | 501 | 579 | 1,715 | 1,771 | 0.7 | 2 |
+| Query for 50 of the trades by a field | | 10 | | 257 | | 1,172 | | 1,033 | | 3,592 | 7 | 11 |
+| **dataclass-native raw, without pypersistable** | | | | | | | | | | | | |
+| Write the 2,000 trades and their parties | 4 | 1 | 240 | 162 | 412 | 1,480 | 470 | 1,506 | 879 | 4,240 | | |
+| Read them back | 5 | 1 | 122 | 483 | 218 | 1,379 | 215 | 1,790 | 475 | 6,079 | | |
 
 What the numbers say:
 
@@ -803,27 +867,37 @@ What the numbers say:
 - pydantic models take much the same time as plain dataclasses, as a store reads and writes both with pydantic
 - In Parquet, `@native` classes are written, and read in bulk, 15 to 20% faster than plain dataclasses. In JSON they
   are stored with pydantic like any other class, so nothing is gained
-- On S3, almost all of the time is the network's. Every read or write makes a handful of requests, whatever its
-  size, so reading one trade takes nearly as long as reading 2,000. A write also uploads its files, and the JSON
-  file of the trades is 1.5 MB where the Parquet file is 0.3 MB, which is why JSON takes twice as long to write.
-  The differences between the kinds of class on S3 are within the noise
-- dataclass-native raw is slower than the store to read Parquet from S3. There, pyarrow read the files through
-  fsspec, where a store has duckdb read S3 itself
-- On OneDrive, nothing takes less than 8 seconds, and reading one trade from Parquet takes over 30. Parquet is
-  slower than JSON there, the reverse of S3, because duckdb reads a Parquet file in parts and each part costs
-  several requests
+- Away from the laptop, almost all of the time is the network's. Every read or write makes a handful of requests,
+  whatever its size, so reading one trade takes about as long as reading 2,000. The time follows that of a request:
+  about 0.1 seconds to read on S3, 0.6 on SharePoint and a OneDrive for business, and 1.7 on a personal OneDrive. The
+  differences between the kinds of class there are within the noise
+- A write also uploads its files, and the JSON file of the trades is 1.5 MB where the Parquet file is 0.3 MB, which
+  is why JSON takes longer to write
+- dataclass-native raw is slower than the store to read Parquet from S3, SharePoint and OneDrive. There, pyarrow read
+  the files through fsspec, where a store has duckdb read them itself
+- `SQLStore` reads one object fastest, as it looks it up by its key, where `FSStore` lists a folder and has duckdb
+  scan a file. It takes two to three times as long as `FSStore` to write or read all 2,000 on the same machine
 
-Two more things were measured separately, and matter more than the choice of format:
+Three more things were measured separately, and matter more than the choice of format:
 
 - **The number of files.** Each write adds a file for each type, and reads slow down as files build up. After 300
   separate writes to a local Parquet store, reading one trade took 44 ms. After `compact()` it took 5 ms. On S3,
   after 40 writes, it took 265 ms before and 130 ms after
-- **How the files are reached.** duckdb reads local files and S3 itself. It reads any other file system through
-  fsspec, and then asks about each file many times, which is slow wherever a request is slow. Reading 8 small
-  Parquet files from S3 took 62 ms with duckdb's own reader and about a second through fsspec. On OneDrive, through
-  Microsoft Graph, the same read made 168 requests and took 18 seconds. We have only so far been able to test a
-  personal OneDrive, and not SharePoint or OneDrive for work or school. Based on the timings so far, it does not
-  look like a good candidate for hosting an object store
+- **How the files are reached.** duckdb reads local files, S3 and SharePoint itself. It reads any other file system
+  through fsspec, and then asks about each file many times, which is slow wherever a request is slow. Reading 8
+  small Parquet files from S3 took 62 ms with duckdb's own reader and about a second through fsspec. On the personal
+  OneDrive, through an fsspec driver for Microsoft Graph in place of duckdb's extension, every step in the table
+  took between 8 and 61 seconds: reading one trade from Parquet took 32 seconds, where it now takes under 2
+- **How fast requests are made.** SharePoint refuses requests which come too fast, with an HTTP 429 that says how
+  long to wait. Removing 60 files drew none, even 16 at once. Writing 450 files 8 at once and then removing them 8
+  at once, about 2,300 requests in under two minutes, drew 36. The extension waited each out, the longest for 47
+  seconds. In an earlier run of the same, one request was refused five times running and failed, which is what
+  pypersistable's own wait is for. A store makes its own requests one at a time
+
+SharePoint and a OneDrive for business answer in about a tenth of a second, which makes a store there usable. A
+personal OneDrive takes about half a second to answer each request, so everything there is two to three times
+slower. Based on the timings so far, a personal OneDrive does not look like a good candidate for hosting an object
+store.
 
 Dataclasses, pydantic models and dataclass-native classes have very similar performance profiles when persisting,
 which is completely expected. Which to use is very much down to user preference.
