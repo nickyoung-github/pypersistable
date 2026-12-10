@@ -18,6 +18,7 @@ from orjson import dumps, loads
 from pydantic import ValidationError
 from pydantic_addons import AS_STRUCT, DiscriminatedMarker, tag
 
+from . import sharepoint
 from .arrow import (
     ArrowConverter,
     UnsupportedTypeError,
@@ -236,14 +237,24 @@ class FSStore(PersistableStoreBase):
         super().__init__(require_load_of_existing)
         self.__record_format = record_format
         self._arrow = arrow_converter or _ARROW_CONVERTER
-        self._fs, root = url_to_fs(url)
+        fs: Any
+        if url.startswith(f"{sharepoint.PROTOCOL}://"):
+            # Read and written by DuckDB's sharepoint extension, whose connection has its credentials
+            fs = sharepoint.SharepointFileSystem()
+            root = fs._strip_protocol(url)
+            self.__conn = sharepoint.connection()
+            # Its files are kept track of, as only what changes is then asked for
+            fs.remember(root)
+        else:
+            fs, root = url_to_fs(url)
+            self.__conn = duckdb.connect()
+        self._fs = fs
         # fsspec's paths are /-separated for every file system, including local ones on Windows
         self._root = PurePosixPath(root)
-        self.__conn = duckdb.connect()
         # So that a time which a file holds without its time zone, as Spark writes one, is read as of UTC: not of
         # wherever this is. Of every cursor, which each have their own settings
         self.__conn.sql("SET GLOBAL TimeZone = 'UTC'")
-        if not self.__reads_s3():
+        if not (self.__reads_sharepoint() or self.__reads_s3()):
             self.__conn.register_filesystem(self._fs)
         # Schemas of Parquet files by path, which are never rewritten
         self.__file_types: dict[str, pa.StructType] = {}
@@ -282,6 +293,10 @@ class FSStore(PersistableStoreBase):
             )
             return False
         return True
+
+    def __reads_sharepoint(self) -> bool:
+        """Whether duckdb reads SharePoint itself, by its sharepoint extension, as the store's file system does"""
+        return isinstance(self._fs, sharepoint.SharepointFileSystem)
 
     def _cursor(self) -> duckdb.DuckDBPyConnection:
         """A cursor to read with. What the file system remembers of its listings is forgotten, as it may be of before
@@ -325,7 +340,12 @@ class FSStore(PersistableStoreBase):
     def _source(self, typ: type[Persistable]) -> str | list[str]:
         """What duckdb reads of typ: a glob of its files, or the files, of which there may be none"""
         extension = "parquet" if self.record_format is RecordFormat.Parquet else "json"
-        return self._duckdb_path(f"{self._directory(typ)!s}/**/*.{extension}")
+        files = f"{self._directory(typ)!s}/**/*.{extension}"
+        if self.__reads_sharepoint():
+            # Listed here, in one request, and given to duckdb by name: its sharepoint extension lists every folder
+            # from the top of the drive down to find what a glob matches
+            return [self._duckdb_path(f) for f in self._fs.glob(files)]
+        return self._duckdb_path(files)
 
     def _files(self, typ: type[Persistable]) -> list[str]:
         """The Parquet files of typ"""
