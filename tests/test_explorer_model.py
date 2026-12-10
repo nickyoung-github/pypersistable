@@ -2,8 +2,8 @@ import datetime as dt
 
 import pytest
 
-from pypersistable import explorer_model
-from pypersistable.typed_cache import type_adapter
+from pyrsistable import explorer_model
+from pyrsistable.typed_cache import type_adapter
 
 NOW = dt.datetime(2026, 12, 9, 12, tzinfo=dt.UTC)
 VERSION = explorer_model.Version(

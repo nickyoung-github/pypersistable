@@ -1,9 +1,9 @@
 """A web service for viewers of a store. Each method of a Explorer (see explorer_model) is one request, under /api.
 
-Install pypersistable[viewer]. Run it from a script of your own, which has imported the classes of the objects
+Install pyrsistable[viewer]. Run it from a script of your own, which has imported the classes of the objects
 in the store:
 
-    from pypersistable.explorer_service import serve
+    from pyrsistable.explorer_service import serve
 
     serve(store)
 """
@@ -33,7 +33,7 @@ def create_app(explorer: Explorer, viewer: Path | None = None) -> FastAPI:
     """
     # One description of each shape, whether it is sent or received, so that a viewer's types have plain names
     app = FastAPI(
-        title="pypersistable viewer service", separate_input_output_schemas=False
+        title="pyrsistable viewer service", separate_input_output_schemas=False
     )
     # One request at a time, as a store is not known to be safe to read from several threads at once
     lock = Lock()

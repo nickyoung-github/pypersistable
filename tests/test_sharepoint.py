@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from pypersistable import (
+from pyrsistable import (
     FSStore,
     Identifiable,
     IdField,
@@ -18,8 +18,8 @@ from pypersistable import (
     UnknownObjectError,
     sharepoint,
 )
-from pypersistable.query import select
-from pypersistable.sharepoint import SharepointFileSystem
+from pyrsistable.query import select
+from pyrsistable.sharepoint import SharepointFileSystem
 
 
 @dataclass(frozen=True, kw_only=True)

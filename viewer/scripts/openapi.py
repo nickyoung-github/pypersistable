@@ -7,8 +7,8 @@ import json
 import sys
 from typing import cast
 
-from pypersistable.explorer_model import Explorer
-from pypersistable.explorer_service import create_app
+from pyrsistable.explorer_model import Explorer
+from pyrsistable.explorer_service import create_app
 
 # No request is made, so no Explorer is needed to describe the service
 json.dump(create_app(cast(Explorer, None)).openapi(), sys.stdout, indent=2)

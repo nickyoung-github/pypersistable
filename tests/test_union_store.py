@@ -3,8 +3,8 @@
 import pytest
 from models import Counterparty
 
-from pypersistable import FSStore, UnionStore, UnknownObjectError
-from pypersistable.query import select
+from pyrsistable import FSStore, UnionStore, UnknownObjectError
+from pyrsistable.query import select
 
 
 @pytest.fixture

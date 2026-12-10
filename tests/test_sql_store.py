@@ -10,7 +10,7 @@ from models import Evolving, EvolvingBefore, Node, registry
 from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import sqlite
 
-from pypersistable import (
+from pyrsistable import (
     ArrowConverter,
     Identifiable,
     IdField,
@@ -19,7 +19,7 @@ from pypersistable import (
     UnsupportedTypeError,
     WriteConflictError,
 )
-from pypersistable.sql_store import SQLStore, _sql_type
+from pyrsistable.sql_store import SQLStore, _sql_type
 
 
 @pytest.fixture(params=[k for k in STORE_KINDS if k in ("SQLite", "PostgreSQL")])

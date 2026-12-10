@@ -7,7 +7,7 @@ Microsoft Graph refuses for being too many, and keeps what it has read.
 It finds its credentials in a DuckDB secret of type sharepoint, which says which site or drive the paths are of. Make
 one once, which DuckDB keeps:
 
-    from pypersistable.sharepoint import connection
+    from pyrsistable.sharepoint import connection
 
     connection().sql('''
         CREATE PERSISTENT SECRET (TYPE sharepoint, PROVIDER device_code,

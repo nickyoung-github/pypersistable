@@ -1,4 +1,4 @@
-"""An event-sourced deal with several kinds of state. See pypersistable.events.
+"""An event-sourced deal with several kinds of state. See pyrsistable.events.
 
 The deal is a bond purchase. Where the calendar in example-calendar-events.py has one state, a deal has three, each
 with its own timeline of events:
@@ -17,14 +17,14 @@ from dataclasses import dataclass
 from tempfile import TemporaryDirectory
 from typing import TypedDict
 
-from pypersistable import (
+from pyrsistable import (
     FSStore,
     IdField,
     PersistableStore,
     TypeRegistry,
     UnionStore,
 )
-from pypersistable.events import Timelined
+from pyrsistable.events import Timelined
 
 
 class DealTerms(TypedDict, total=False):

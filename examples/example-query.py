@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 
 from sqlalchemy import create_engine, or_
 
-from pypersistable import (
+from pyrsistable import (
     DiscriminatedUnion,
     FSStore,
     Identifiable,
@@ -13,10 +13,10 @@ from pypersistable import (
     Reference,
     TypeRegistry,
 )
-from pypersistable.query import col, columns, select
-from pypersistable.sql_store import SQLStore
+from pyrsistable.query import col, columns, select
+from pyrsistable.sql_store import SQLStore
 
-# Queries need SQLAlchemy, which writes their SQL: install pypersistable[sql]
+# Queries need SQLAlchemy, which writes their SQL: install pyrsistable[sql]
 
 registry = TypeRegistry()
 

@@ -8,7 +8,7 @@ from models import registry
 from pydantic import ConfigDict, ValidationError
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
-from pypersistable import (
+from pyrsistable import (
     Identifiable,
     IdField,
     Reference,

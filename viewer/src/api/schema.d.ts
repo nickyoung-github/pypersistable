@@ -300,7 +300,7 @@ export interface components {
         };
         /**
          * TimelineEvent
-         * @description One event in a timeline. See pypersistable.events.
+         * @description One event in a timeline. See pyrsistable.events.
          */
         TimelineEvent: {
             /** Object Id */

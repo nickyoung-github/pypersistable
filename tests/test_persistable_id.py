@@ -2,7 +2,7 @@ import pytest
 from models import Counterparty, TradingBook
 from pydantic import TypeAdapter
 
-from pypersistable import PersistableId, UnregisteredTypeError
+from pyrsistable import PersistableId, UnregisteredTypeError
 
 
 def test_requires_typ_or_registered_name():

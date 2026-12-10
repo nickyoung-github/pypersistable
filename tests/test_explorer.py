@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
-from pypersistable import (
+from pyrsistable import (
     DiscriminatedUnion,
     FSStore,
     Identifiable,
@@ -19,9 +19,9 @@ from pypersistable import (
     UnionStore,
     explorer_service,
 )
-from pypersistable.events import Timelined
-from pypersistable.explorer import StoreExplorer
-from pypersistable.explorer_model import (
+from pyrsistable.events import Timelined
+from pyrsistable.explorer import StoreExplorer
+from pyrsistable.explorer_model import (
     LATEST,
     AsOf,
     EventKind,
@@ -31,10 +31,10 @@ from pypersistable.explorer_model import (
     Query,
     Sort,
 )
-from pypersistable.explorer_service import create_app
-from pypersistable.persistable_store import PersistableStore
-from pypersistable.persistable_store_base import PersistableStoreBase
-from pypersistable.sql_store import SQLStore
+from pyrsistable.explorer_service import create_app
+from pyrsistable.persistable_store import PersistableStore
+from pyrsistable.persistable_store_base import PersistableStoreBase
+from pyrsistable.sql_store import SQLStore
 
 
 class BTier(Enum):

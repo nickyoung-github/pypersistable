@@ -162,7 +162,7 @@ cython_debug/
 .idea/
 
 # setuptools-scm
-src/pypersistable/_version.py
+src/pyrsistable/_version.py
 
 # The viewer app: its packages, and the description its types are generated from
 viewer/node_modules/

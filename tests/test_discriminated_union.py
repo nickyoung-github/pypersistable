@@ -4,7 +4,7 @@ import pytest
 from models import Cat, Dog
 from pydantic import TypeAdapter, ValidationError
 
-from pypersistable import DiscriminatedUnion
+from pyrsistable import DiscriminatedUnion
 
 
 def test_single_type_raises():

@@ -5,7 +5,7 @@ from dataclasses import InitVar, dataclass
 import pytest
 from pydantic import BaseModel, ConfigDict
 
-from pypersistable import (
+from pyrsistable import (
     DiscriminatedUnion,
     Identifiable,
     IdField,

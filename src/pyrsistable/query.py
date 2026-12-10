@@ -1,4 +1,4 @@
-"""Queries of the objects in a store, as SQLAlchemy conditions on their fields: install pypersistable[sql]
+"""Queries of the objects in a store, as SQLAlchemy conditions on their fields: install pyrsistable[sql]
 
     db.exec(select(Trade).where(Trade.c.counterparty.parent.country == "Belgium", Trade.c.notional > 1e6))
     db.exec(select(Trade).where(lambda t: t.notional > 1e6))

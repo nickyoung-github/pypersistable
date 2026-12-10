@@ -19,8 +19,8 @@ from models import registry
 from pydantic import Field
 from pydantic_addons import frozendict, tagged
 
-import pypersistable.held_in_arrow as module
-from pypersistable import (
+import pyrsistable.held_in_arrow as module
+from pyrsistable import (
     DiscriminatedUnion,
     FSStore,
     Identifiable,
@@ -31,8 +31,8 @@ from pypersistable import (
     WriteConflictError,
     persistable_arrow_converter,
 )
-from pypersistable.delta_store import DeltaStore
-from pypersistable.query import select
+from pyrsistable.delta_store import DeltaStore
+from pyrsistable.query import select
 
 
 @pytest.fixture(params=["Parquet", "Delta"])

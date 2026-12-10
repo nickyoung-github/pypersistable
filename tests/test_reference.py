@@ -5,9 +5,9 @@ from models import Counterparty, TradingBook
 from pydantic import TypeAdapter, ValidationError
 from pydantic_addons import SHARED
 
-from pypersistable import Reference
-from pypersistable.persistable_id import PersistableId
-from pypersistable.reference import RESOLVER, ReferenceResolver
+from pyrsistable import Reference
+from pyrsistable.persistable_id import PersistableId
+from pyrsistable.reference import RESOLVER, ReferenceResolver
 
 
 def test_resolved_reference_validated():
