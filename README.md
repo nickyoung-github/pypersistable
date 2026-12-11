@@ -128,6 +128,13 @@ class Kennel(Identifiable):
     pet: DiscriminatedUnion[Dog, Cat]
 ```
 
+The value is stored with a tag that says which member it is. For a registered `Persistable` class the tag is its
+registered name, e.g. `Dog`, so the class can be renamed or moved to another module and its stored objects are still
+read. It does not matter whether the class is registered before or after the class that holds it is defined, as long
+as it is registered before an object that holds it is written, read or asked for its `object_id`. Any other class is
+tagged with its module and class name, unless pydantic-addons' `tagged` gives it another. A class that is also
+dataclass-native's `@native` keeps the tag that gives it, `@native(tag=...)`.
+
 `DiscriminatedUnion` can be combined with `__subclasses__` to implement a pseudo polymorphism, with two
 major caveats:
 1. Static type checkers like pyright do not like it as the type is determined at runtime
