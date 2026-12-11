@@ -5,7 +5,7 @@ import json
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, make_dataclass, replace
 from functools import cache, partial, reduce
-from itertools import chain
+from itertools import batched, chain
 from types import get_original_bases
 from typing import Annotated, Any, cast, get_args, get_origin, is_typeddict, overload
 
@@ -14,7 +14,7 @@ from pydantic_core import to_json
 
 from .persistable import Identifiable, IdField, Persistable, Unique
 from .persistable_store import PersistableStore
-from .query import select
+from .query import col, select
 from .reference import Reference
 from .type_registry import TypeRegistry
 from .typed_cache import type_adapter
@@ -341,6 +341,24 @@ def _layers(store: PersistableStore) -> Iterator[PersistableStore]:
         yield store
 
 
+def _read(
+    store: PersistableStore, timelines: Iterable[Timeline]
+) -> dict[Timeline, list[list[Event]]]:
+    """The events of each of the timelines, read together. For each, they are those of each store, back store first,
+    each store's in the order written"""
+    layers = list(reversed(list(_layers(store))))
+    events: dict[Timeline, list[list[Event]]] = {
+        timeline: [[] for _ in layers] for timeline in timelines
+    }
+    # A query for each so many, as a database takes only so many values
+    for some in batched(events, 10_000):
+        found = select(*_EVENTS).where(lambda e, some=some: col(e.timeline).in_(some))
+        for at, layer in enumerate(layers):
+            for event in sorted(layer.exec(found), key=lambda e: e.number):
+                events[event.timeline][at].append(event)
+    return events
+
+
 def _text(key: Any) -> str:
     # A key as it appears in JSON, e.g. date(2022, 9, 19) -> "2022-09-19"
     return next(iter(json.loads(to_json({key: None}))))
@@ -377,11 +395,7 @@ class StoredTimeline[T: Mapping[str, Any]]:
     def _read(self) -> list[list[Event]]:
         # The events of each store, back store first, each in the order written
         timeline = self.timeline
-        found = select(*_EVENTS).where(lambda e: e.timeline == timeline)
-        return [
-            sorted(layer.exec(found), key=lambda e: e.number)
-            for layer in reversed(list(_layers(self.store)))
-        ]
+        return _read(self.store, [timeline])[timeline]
 
     def _valid(self, state: _Json) -> T:
         # Turns a state in JSON form back into the TypedDict, checking it on the way

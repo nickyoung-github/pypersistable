@@ -9,10 +9,11 @@ That is fine for thousands of objects, and too slow for millions: the stores can
 
 import datetime as dt
 import operator
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from itertools import chain
 from types import NoneType, UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from uuid import UUID
@@ -31,7 +32,10 @@ from .events import (
     StoredTimeline,
     Timeline,
     Timelined,
+    _active,
+    _as_of,
     _id,
+    _read,
     _state,
 )
 from .explorer_model import LATEST, AsOf, Column, Kind, Op, ValueType
@@ -227,9 +231,15 @@ class StoreExplorer(explorer_model.Explorer):
             raise LookupError(f"There is no object {object_id}")
         return record
 
-    def _state(self, obj: Persistable, state: type, as_of: AsOf) -> JsonValue:
-        # One state of a Timelined object, worked out from its events
-        return _state(StoredTimeline(obj, state, self.store).active(*_times(as_of)))
+    def _worked_out(
+        self, wanted: Sequence[tuple[Persistable, type]], as_of: AsOf
+    ) -> Iterator[JsonValue]:
+        # A state of each Timelined object, worked out from its events: which are read together, for them all
+        timelines = [StoredTimeline(obj, state, self.store).timeline for obj, state in wanted]  # fmt: skip
+        events = _read(self.store, timelines)
+        for timeline in timelines:
+            layers = events[timeline]
+            yield _state(_active(_as_of(layers, *_times(as_of)), layers))
 
     def types(self) -> tuple[explorer_model.TypeSummary, ...]:
         """Every registered type, whether or not the store has objects of it. The library's own are left out."""
@@ -275,9 +285,16 @@ class StoreExplorer(explorer_model.Explorer):
         states = {s.__name__: s for s in _states(typ)}
 
         def with_states(rows: list[tuple[Persistable, _Values]], names: set[str]):
-            for obj, values in rows:
-                for name in names - values.keys():
-                    values[name] = self._state(obj, states[name], as_of)
+            lacking = [
+                (obj, values, name)
+                for obj, values in rows
+                for name in names - values.keys()
+            ]
+            found = self._worked_out(
+                [(obj, states[name]) for obj, _, name in lacking], as_of
+            )
+            for (_, values, name), state in zip(lacking, found, strict=True):
+                values[name] = state
 
         rows = [(o, _json(o)) for o in self.store.exec(select(typ), *_times(as_of))]
         # A state is only worked out for every object if the query filters or sorts on it. Otherwise it is worked
@@ -335,7 +352,13 @@ class StoreExplorer(explorer_model.Explorer):
             version=_version(record),
             values={
                 **_json(obj),
-                **{s.__name__: self._state(obj, s, as_of) for s in states},
+                **dict(
+                    zip(
+                        (s.__name__ for s in states),
+                        self._worked_out([(obj, s) for s in states], as_of),
+                        strict=True,
+                    )
+                ),
             },
             type_name=TypeRegistry().registered_name(type(obj)),
             timelines=tuple(s.__name__ for s in states),
@@ -366,8 +389,10 @@ class StoreExplorer(explorer_model.Explorer):
         state = next((s for s in _states(type(subject)) if s.__name__ == of), None)
         if state is None:
             raise LookupError(f"{object_id} has no {of}")
-        stored = StoredTimeline(subject, state, self.store)
-        events, active = stored.events(*_times(as_of)), stored.active(*_times(as_of))
+        # Read once, for both the events as of the times and those of them which count
+        layers = StoredTimeline(subject, state, self.store)._read()
+        as_of_times = _as_of(layers, *_times(as_of))
+        events, active = list(chain.from_iterable(as_of_times)), _active(as_of_times, layers)  # fmt: skip
         records = self.store.read_records([e.object_id for e in events])
         counted = set(map(_id, active))
         return explorer_model.Timeline(
