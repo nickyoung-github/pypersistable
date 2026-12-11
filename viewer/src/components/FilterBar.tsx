@@ -13,6 +13,8 @@ const OPS: [Op, string][] = [
   ["is_null", "is empty"],
 ];
 const label = (op: Op) => OPS.find(([id]) => id === op)?.[1] ?? op;
+// Kinds whose values are numbers or true/false, which contain nothing: "contains" would never find one
+const WITHOUT_CONTAINS = ["integer", "number", "boolean"];
 
 /** A number typed into the box is compared as one, true or false chosen as that, and anything else as text */
 function typed(text: string, column: Column) {
@@ -35,9 +37,12 @@ interface FilterBarProps {
 export function FilterBar({ columns, filters, onChange }: FilterBarProps) {
   const queryable = columns.filter((column) => column.queryable && !column.state);
   const [name, setName] = useState("");
-  const [op, setOp] = useState<Op>("contains");
+  const [chosen, setOp] = useState<Op>("contains");
   const [text, setText] = useState("");
   const column = queryable.find((c) => c.name === name) ?? queryable[0];
+  // The comparisons which can find something in this column, and "=" if the one chosen is not among them
+  const offered = OPS.filter(([id]) => id !== "contains" || !WITHOUT_CONTAINS.includes(column?.type.kind ?? ""));
+  const op = offered.some(([id]) => id === chosen) ? chosen : "equals";
   // Chosen, where typed text could be neither: which would otherwise be taken for false
   const boolean = column?.type.kind === "boolean";
   const given = boolean && text !== "false" ? "true" : text;
@@ -80,7 +85,7 @@ export function FilterBar({ columns, filters, onChange }: FilterBarProps) {
         ))}
       </select>
       <select aria-label="Comparison" value={op} onChange={(event) => setOp(event.target.value as Op)}>
-        {OPS.map(([id, text]) => (
+        {offered.map(([id, text]) => (
           <option key={id} value={id}>
             {text}
           </option>

@@ -126,6 +126,7 @@ class QMixed(Identifiable):
     key: IdField[str]
     either: int | str | None = None
     address: IPv4Address | None = None
+    mixed: frozenset[int | str] | None = None
 
 
 @dataclass(frozen=True)
@@ -569,6 +570,9 @@ def test_what_json_holds_otherwise_cannot_be_compared(store, store_kind):
     assert store.exec(select(QJson).where(QJson.c.key == "b")) == []
 
 
+MIXED = frozenset({"alpha", "beta", "gamma", "delta", 1, 2, 3})
+
+
 def test_fields_held_as_json_compare_whole(store, store_kind):
     """Those with no Arrow type, which Parquet cannot hold: a union, or a type Arrow has none for"""
     if store_kind in PARQUET:
@@ -576,7 +580,7 @@ def test_fields_held_as_json_compare_whole(store, store_kind):
     address = IPv4Address("10.0.0.1")
     store.write(
         [
-            QMixed(key="a", either=5, address=address),
+            QMixed(key="a", either=5, address=address, mixed=MIXED),
             QMixed(key="b", either="x"),
             QMixed(key="c"),
         ]
@@ -590,6 +594,10 @@ def test_fields_held_as_json_compare_whole(store, store_kind):
         (col(QMixed.c.either).is_(None), "c"),
         (col(QMixed.c.either).is_not(None), "ab"),
         (QMixed.c.address == address, "a"),
+        # A set, whatever order its items were written in
+        (QMixed.c.mixed == frozenset(sorted(MIXED, key=str)), "a"),
+        (QMixed.c.mixed == MIXED - {1}, ""),
+        (col(QMixed.c.mixed).is_(None), "bc"),
         ((QMixed.c.either == 5) & (QMixed.c.key == "a"), "a"),
     ):
         found = store.exec(select(QMixed).where(condition))
