@@ -26,6 +26,7 @@ from models import (
     HoldsIdNode,
     IdNode,
     Kennel,
+    ModelCounterparty,
     ModelDeal,
     Node,
     Option,
@@ -40,9 +41,10 @@ from pydantic import (
     Field,
     NaiveDatetime,
     PrivateAttr,
+    TypeAdapter,
     ValidationError,
 )
-from pydantic_addons import Shared, frozendict
+from pydantic_addons import Shared, frozendict, tag
 
 from pyrsistable import (
     DiscriminatedUnion,
@@ -51,6 +53,7 @@ from pyrsistable import (
     IncompatibleSchemaError,
     PersistableId,
     Reference,
+    Unique,
     UnknownObjectError,
     UnsupportedTypeError,
     WriteConflictError,
@@ -112,6 +115,75 @@ def test_discriminated_union_round_trip(store, pet):
     kennel = Kennel(name="k", pet=pet)
     kennel.write(store)
     assert Kennel.read(store, name="k") == kennel
+
+
+@dataclass(frozen=True)
+class Hound(Unique):
+    bark: str
+
+
+@dataclass(frozen=True)
+class MovedHound(Unique):
+    """Hound, as if it had since been renamed or moved to another module"""
+
+    bark: str
+
+
+@dataclass(frozen=True)
+class Tabby(Unique):
+    lives: int
+
+
+@dataclass(frozen=True)
+class Stray(Unique):
+    """Not registered"""
+
+    name: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class Shelter(Identifiable):
+    name: IdField[str]
+    pet: DiscriminatedUnion[Hound, Tabby, Stray]
+
+
+@dataclass(frozen=True, kw_only=True)
+class MovedShelter(Identifiable):
+    name: IdField[str]
+    pet: DiscriminatedUnion[MovedHound, Tabby, Stray]
+
+
+# Registered once Shelter is defined, which holds the others: as classes are when all are registered together
+for _typ in (Hound, Tabby, Shelter):
+    registry.register(_typ.__name__, _typ)
+
+
+def test_registered_class_in_union_is_named_by_its_registered_name():
+    assert tag(Hound) == "Hound"
+    assert tag(ModelCounterparty) == "ModelCounterparty"
+    assert tag(Stray) == f"{__name__}.Stray"
+    written = TypeAdapter(Shelter).dump_python(Shelter(name="s", pet=Hound("woof")))
+    assert written["pet"] == {"t": "Hound", "v": {"bark": "woof"}}
+
+
+@pytest.mark.parametrize("pet", [Hound("woof"), Tabby(9), Stray("x")], ids=type)
+def test_union_of_persistables_round_trip(store, pet):
+    shelter = Shelter(name="s", pet=pet)
+    shelter.write(store)
+    assert Shelter.read(store, name="s") == shelter
+    held: Any = Shelter.c.pet
+    barks = store.exec(select(Shelter).where(held.bark == "woof"))
+    assert barks == ([shelter] if isinstance(pet, Hound) else [])
+
+
+def test_class_in_union_is_read_once_moved(store, redefine):
+    """A class held in a union is stored by its registered name, so is read though it is renamed or moved"""
+    Shelter(name="s", pet=Hound("woof")).write(store)
+    redefine(Hound, MovedHound)
+    redefine(Shelter, MovedShelter)
+    moved = MovedShelter(name="s", pet=MovedHound("woof"))
+    assert MovedShelter.read(store, name="s") == moved
+    moved.write(store)
 
 
 @pytest.mark.parametrize(

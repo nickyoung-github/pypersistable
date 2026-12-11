@@ -1239,14 +1239,14 @@ wheels = [
 
 [[package]]
 name = "pydantic-addons"
-version = "1.2.0"
+version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "frozendict", marker = "python_full_version < '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/42/6d/18507dae7ea237efd55225716fefcc93282fc6c8c0113d19256860656446/pydantic_addons-1.2.0.tar.gz", hash = "sha256:bb7ebee819d8fe0252664f18a2f0ec3b0d4a4e4c638d87c3ab90ba06e89a08e4", size = 50353, upload-time = "2026-12-05T14:15:14.051Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/6c/ba64a0ee3fa31faa969435ea04f5300423b2d2686d4f2228974ddd2f410b/pydantic_addons-1.3.0.tar.gz", hash = "sha256:ab5f24268776e4d4eac5333ce78b9d034c4b519e811ee503e55952a717e9ca68", size = 52211, upload-time = "2026-12-11T11:08:49.981Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6e/f2/1e9b5e84333c2f83ddc6190cb1eb62f13b1aca658bc00759cd4b6a5d5fa7/pydantic_addons-1.2.0-py3-none-any.whl", hash = "sha256:7fecb5f8e04032f1bd102d4baa864ff9aee1568598fa8f774d76c7e10b169dbd", size = 12920, upload-time = "2026-12-05T14:15:12.802Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/8b/64af8115453e79ee439e59c76d28624af533a09a2b38272a52f13e94077e/pydantic_addons-1.3.0-py3-none-any.whl", hash = "sha256:e4b091e26e079252a9a97c45304a4ac41b3d2e0a9b02ab117532bf28a961e53d", size = 14040, upload-time = "2026-12-11T11:08:49Z" },
 ]
 
 [[package]]
@@ -1428,7 +1428,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'test'", specifier = ">=3" },
     { name = "pyarrow" },
     { name = "pydantic", specifier = ">2.0" },
-    { name = "pydantic-addons", specifier = ">=1.2.0" },
+    { name = "pydantic-addons", specifier = ">=1.3.0" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "pytest-cov", marker = "extra == 'test'" },
     { name = "s3fs", marker = "extra == 's3'" },

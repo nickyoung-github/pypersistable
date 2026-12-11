@@ -27,6 +27,7 @@ from pydantic_core import CoreSchema, PydanticSerializationError, core_schema
 
 from .persistable_id import PersistableId
 from .persistable_store import PersistableStore, ReadBatch, UnknownObjectError
+from .type_registry import TypeRegistry, UnregisteredTypeError
 from .typed_cache import type_adapter, typed_cache
 
 
@@ -57,6 +58,22 @@ class _Columns:
 
 
 @typed_cache
+class _RegisteredName:
+    """The tag which names a class in a DiscriminatedUnion, as pydantic-addons asks for it: the name the class is
+    registered under. So the class may be moved or renamed, and what was written of it still be read. A class
+    which is not registered gives None, and is named by its module and name instead"""
+
+    def __get__(self, obj: Any, cls: type) -> str | None:
+        # A class which holds its own objects in Arrow tables, as dataclass-native's do, fixed its tag when it was
+        # defined, which is before it could be registered. It keeps that tag, so that the two agree
+        if hasattr(cls, "__arrow_tables__"):
+            return None
+        try:
+            return TypeRegistry().registered_name(cls)
+        except UnregisteredTypeError:
+            return None
+
+
 def _may_hold_sets(id_type: type) -> bool:
     """Whether a set may be among the values which an id of id_type is made of"""
     schema = repr(type_adapter(id_type).core_schema)
@@ -96,6 +113,7 @@ class Persistable:
     # Not annotated, so that they are not fields
     __object_entry_time = None
     __object_effective_time = None
+    __tag__ = _RegisteredName()
 
     c = _Columns()
     """A stand-in for the class, whose attributes are the query columns of its fields: Trade.c.notional > 1e6. As
