@@ -92,6 +92,28 @@ test("a filter may be one of several values, and true or false is chosen", async
   );
 });
 
+test("a column of numbers or of true and false is not offered contains", async () => {
+  const explorer = open("#/Customer");
+  await screen.findByText("Ann");
+  const comparison = () => screen.getByLabelText("Comparison") as HTMLSelectElement;
+  const offered = () => [...comparison().options].map((option) => option.value);
+  expect(comparison().value).toBe("contains");
+
+  // Which would find nothing: "=" stands in for it
+  fireEvent.change(screen.getByLabelText("Column"), { target: { value: "active" } });
+  expect(offered()).not.toContain("contains");
+  expect(comparison().value).toBe("equals");
+  fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
+  await waitFor(() =>
+    expect(explorer.queries.at(-1)?.filters).toEqual([{ path: ["active"], op: "equals", value: true }]),
+  );
+
+  // And is offered again for a column of text
+  fireEvent.change(screen.getByLabelText("Column"), { target: { value: "name" } });
+  expect(offered()).toContain("contains");
+  expect(comparison().value).toBe("contains");
+});
+
 test("a click on a row shows the object beside the table", async () => {
   open("#/Customer");
   fireEvent.click(await screen.findByText("Ann"));

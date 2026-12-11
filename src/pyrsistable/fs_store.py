@@ -723,13 +723,28 @@ class FSStore(PersistableStoreBase):
                             literal_execute=True,
                         ),
                     )
+                    # JSON holds a set as its items happened to be written. They are put in order, as those of what
+                    # it is compared with are
+                    is_set = get_origin(_unwrapped(hint)[0]) in (
+                        set,
+                        frozenset,
+                        AbstractSet,
+                    )
                     try:
                         arrow_type = self._arrow.arrow_type(hint)
                     except UnsupportedTypeError:
                         # Which Parquet could not hold: compared as the JSON it is, but for None, which is null
+                        whole = sa.func.json(extracted)
+                        if is_set:
+                            # Each item as its JSON, by which they are ordered: see query.as_json_holds
+                            items = sa.func.json_transform(
+                                extracted, sa.literal('["JSON"]', literal_execute=True)
+                            )
+                            whole = sa.func.to_json(sa.func.list_sort(items))
                         null = sa.literal("null", literal_execute=True)
-                        whole = sa.func.nullif(sa.func.json(extracted), null)
-                        return sa.type_coerce(whole, ComparedAsJson())
+                        return sa.type_coerce(
+                            sa.func.nullif(whole, null), ComparedAsJson()
+                        )
                     if held.types and not held.reference:
                         read_as = "VARCHAR"  # An object: compared only with None
                     elif (read_as := _read_from_json(arrow_type)) is None:
@@ -741,13 +756,11 @@ class FSStore(PersistableStoreBase):
                         extracted, sa.literal(f'"{read_as}"', literal_execute=True)
                     )
                     # In the order Parquet holds them in, and so that of what they are compared with: a map by its
-                    # keys, and a set by its items. JSON holds them as they happened to be written
+                    # keys, and a set by its items
                     if pa.types.is_map(arrow_type):
                         entries = sa.func.list_sort(sa.func.map_entries(read))
                         return sa.func.map_from_entries(entries)
-                    if get_origin(_unwrapped(hint)[0]) in (set, frozenset, AbstractSet):
-                        return sa.func.list_sort(read)
-                    return read
+                    return sa.func.list_sort(read) if is_set else read
                 data_type = data_types.get(typ)
                 for name in path:
                     if data_type is not None:
