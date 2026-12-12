@@ -146,7 +146,21 @@ class QJson(Identifiable):
     address: QTimed = QTimed()
 
 
+@dataclass(frozen=True, kw_only=True)
+class QRanked(Identifiable):
+    key: IdField[str]
+    rank: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class QGraded(Identifiable):
+    key: IdField[str]
+    rank: str = "a"
+
+
 for _typ in (
+    QRanked,
+    QGraded,
     QParty,
     QBroker,
     QTrade,
@@ -480,6 +494,12 @@ def test_decimals_compare_as_numbers(db):
     assert found(limit.in_([Decimal("10.0"), Decimal("-3.00")])) == {"ten", "less"}
     # And with a number which is not a Decimal
     assert found(limit > 9.5) == {"nine", "ten"}
+    # And are ordered as numbers
+    ordered = select(QParty).where(QParty.c.country == "x").order_by(limit)
+    assert [p.name for p in db.exec(ordered)] == ["less", "two", "nine", "ten"]
+    both = select(QParty, QBroker).where(lambda b: col(b.name).in_(limits))
+    by_limit = both.order_by(lambda b: col(cast(Any, b).limit).desc())
+    assert [p.name for p in db.exec(by_limit)] == ["ten", "nine", "two", "less"]
 
 
 def test_values_are_to_be_of_the_fields_type(db):
@@ -631,6 +651,154 @@ def test_embedded_types_sql_cannot_compare(db, store_kind):
     else:
         with pytest.raises(UnsupportedTypeError, match="address.opened"):
             db.exec(query)
+
+
+def ordered_names(objects) -> list[str]:
+    return [getattr(o, "name", None) or o.trade_id for o in objects]
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        (lambda: [party.name], ["Belgo", "UKCo", "USCo"]),
+        (lambda: [col(party.name).desc()], ["USCo", "UKCo", "Belgo"]),
+        (lambda: [col(party.name).asc()], ["Belgo", "UKCo", "USCo"]),
+        # Those with the same rating, by name
+        (lambda: [party.rating, party.name], ["Belgo", "UKCo", "USCo"]),
+        (lambda: [col(party.rating).desc(), party.name], ["USCo", "Belgo", "UKCo"]),
+        (lambda: [col(party.rating).desc(), col(party.name).desc()], ["USCo", "UKCo", "Belgo"]),
+        (lambda: [party.sector, col(party.name).desc()], ["UKCo", "Belgo", "USCo"]),
+        # None is last, whichever way the others are ordered, unless asked to be first
+        (lambda: [party.since, party.name], ["Belgo", "UKCo", "USCo"]),
+        (lambda: [col(party.since).desc(), party.name], ["Belgo", "UKCo", "USCo"]),
+        (lambda: [col(party.since).nulls_first(), party.name], ["UKCo", "USCo", "Belgo"]),
+        (lambda: [col(party.since).desc().nulls_first(), col(party.name).desc()], ["USCo", "UKCo", "Belgo"]),
+        (lambda: [col(party.since).desc().nulls_last(), party.name], ["Belgo", "UKCo", "USCo"]),
+        # Of an embedded object, and of a referenced one
+        (lambda: [party.address.city], ["Belgo", "UKCo", "USCo"]),
+        (lambda: [col(party.address.floor).nulls_first(), col(party.name).desc()], ["USCo", "UKCo", "Belgo"]),
+        (lambda: [party.parent.name], ["USCo", "UKCo", "Belgo"]),
+        (lambda: [col(party.parent.parent.name).nulls_first(), party.name], ["Belgo", "USCo", "UKCo"]),
+        # By what is computed of fields
+        (lambda: [col(party.rating) * -1, party.name], ["USCo", "Belgo", "UKCo"]),
+        (lambda: [sa.func.length(party.country), party.name], ["UKCo", "USCo", "Belgo"]),
+        # By functions given the stand-in: which may return several
+        (lambda: [lambda p: col(p.rating).desc(), lambda p: p.name], ["USCo", "Belgo", "UKCo"]),
+        (lambda: [lambda p: (col(p.rating).desc(), p.name)], ["USCo", "Belgo", "UKCo"]),
+    ],
+)  # fmt: skip
+def test_order_by(db, order, expected):
+    assert ordered_names(db.exec(select(QParty).order_by(*order()))) == expected
+
+
+def test_order_of_those_meeting_conditions(db):
+    by_parent = select(QTrade).where(trade.notional < 25).order_by(
+        col(trade.party.parent.name).desc()
+    )  # fmt: skip
+    assert db.exec(by_parent) == [T2, T1]
+    # Each is added to those before
+    in_turn = select(QParty).order_by(col(party.rating).desc()).order_by(party.name)
+    assert ordered_names(db.exec(in_turn)) == ["USCo", "Belgo", "UKCo"]
+    # And a select is not changed by what is made of it
+    by_name = select(QParty).order_by(party.name)
+    assert by_name.limit(1).offset(1).where(party.rating == 3) is not by_name
+    assert ordered_names(db.exec(by_name)) == ["Belgo", "UKCo", "USCo"]
+
+
+def test_limit_and_offset(db):
+    by_name = select(QParty).order_by(party.name)
+    assert ordered_names(db.exec(by_name.limit(2))) == ["Belgo", "UKCo"]
+    assert ordered_names(db.exec(by_name.offset(1))) == ["UKCo", "USCo"]
+    assert ordered_names(db.exec(by_name.limit(1).offset(1))) == ["UKCo"]
+    assert ordered_names(db.exec(by_name.limit(5).offset(2))) == ["USCo"]
+    assert db.exec(by_name.limit(0)) == []
+    assert db.exec(by_name.offset(3)) == []
+    # No limit, as before one was given
+    assert len(db.exec(by_name.limit(1).limit(None))) == 3
+    # Of those meeting the conditions
+    rated = by_name.where(party.rating == 3)
+    assert ordered_names(db.exec(rated.limit(1).offset(1))) == ["UKCo"]
+
+
+def test_pages_with_no_order_are_in_that_of_ids(db):
+    by_id = sorted([BE, US, UK], key=lambda p: str(p.object_id))
+    pages = [db.exec(select(QParty).limit(2).offset(skipped)) for skipped in (0, 2)]
+    assert [*pages[0], *pages[1]] == by_id
+    # As are objects with the same value of what they are ordered by
+    same = select(QParty).order_by(lambda p: col(p.country).is_(None))
+    assert db.exec(same) == by_id
+    assert db.exec(same.limit(1).offset(1)) == by_id[1:2]
+
+
+def test_limit_is_of_latest_versions_not_deleted(db):
+    before = dt.datetime.now(dt.UTC)
+    QParty(name="USCo", country="USA", rating=1).write(db)
+    UK.del_(db)
+    by_rating = select(QParty).order_by(party.rating, party.name)
+    assert ordered_names(db.exec(by_rating)) == ["USCo", "Belgo"]
+    assert ordered_names(db.exec(by_rating.limit(2).offset(1))) == ["Belgo"]
+    # As of before, by what they then were
+    assert ordered_names(db.exec(by_rating.limit(2), entry_time=before)) == ["Belgo", "UKCo"]  # fmt: skip
+    # Deleted, it may still be ordered by, as it may be compared: read resolves the reference
+    by_party = select(QTrade).order_by(col(trade.party.country).desc())
+    assert ordered_names(db.exec(by_party.limit(2))) == ["T1", "T2"]
+
+
+def test_order_of_objects_of_several_classes(db):
+    db.write([QBroker(name="Mid"), QBroker(name="Zed")])
+    both = columns(QParty, QBroker)
+    every = select(QParty, QBroker).order_by(both.name)
+    assert ordered_names(db.exec(every)) == ["Belgo", "Mid", "UKCo", "USCo", "Zed"]
+    assert ordered_names(db.exec(every.limit(2).offset(1))) == ["Mid", "UKCo"]
+    assert ordered_names(db.exec(every.where(both.name > "N").limit(2))) == ["UKCo", "USCo"]  # fmt: skip
+    # A field which only one of them has is null of the others, so they are last
+    rated = select(QBroker, QParty).order_by(
+        lambda either: (col(cast(Any, either).rating).desc(), either.name)
+    )
+    assert ordered_names(db.exec(rated)) == ["USCo", "Belgo", "UKCo", "Mid", "Zed"]
+    # As it is if only the last of several has it
+    last = select(QBroker, QTrade, QParty).order_by(
+        lambda any_of: (cast(Any, any_of).rating, col(cast(Any, any_of).country).desc())
+    )
+    assert ordered_names(db.exec(last.limit(3))) == ["UKCo", "Belgo", "USCo"]
+    assert len(db.exec(last)) == 8
+    # Or if none has any objects persisted
+    assert db.exec(select(QSlots, QValidating).order_by(lambda s: s.value).limit(1)) == []  # fmt: skip
+    assert ordered_names(db.exec(select(QSlots, QParty).order_by(lambda s: s.key, lambda s: cast(Any, s).name))) == ["Belgo", "UKCo", "USCo"]  # fmt: skip
+
+
+def test_ordered_by_a_field_of_another_type_in_each_class(db):
+    db.write([QRanked(key="r"), QGraded(key="g")])
+    by_rank = select(QRanked, QGraded).order_by(lambda either: either.rank)
+    with pytest.raises(TypeError, match="rank is of another type in each of the classes selected"):  # fmt: skip
+        db.exec(by_rank)
+    # Which matters only if objects of each are persisted
+    assert db.exec(select(QRanked, QModel).order_by(lambda either: either.key)) == [QRanked(key="r")]  # fmt: skip
+
+
+def test_what_cannot_be_ordered_by(db, store_kind):
+    for held in (party.address, party.parent, party):
+        with pytest.raises(TypeError, match="Not a field of a stand-in"):
+            select(QParty).order_by(held)
+    with pytest.raises(TypeError, match="to order by: QParty.address"):
+        select(QParty).order_by(lambda p: p.address)
+    with pytest.raises(TypeError, match="Not a field of a stand-in"):
+        select(QUnregistered).order_by(QUnregistered.value)
+    # A collection, and a field with no Arrow type, which a store holds as JSON if it can hold it
+    unordered: list[tuple[Any, Any]] = [(QKennel(key="k"), kennel.tags)]
+    if store_kind not in PARQUET:
+        unordered.append((QMixed(key="m"), QMixed.c.either))
+    for obj, field in unordered:
+        obj.write(db)
+        with pytest.raises(UnsupportedTypeError, match="cannot be ordered by"):
+            db.exec(select(type(obj)).order_by(field))
+    with pytest.raises(TypeError, match="QParty.country is not a field of QTrade"):
+        db.exec(select(QTrade).order_by(party.country))
+    for count in (-1, 1.5, "2"):
+        with pytest.raises(ValueError, match="Not a number of objects"):
+            select(QParty).limit(cast(Any, count))
+        with pytest.raises(ValueError, match="Not a number of objects"):
+            select(QParty).offset(cast(Any, count))
 
 
 def test_not_conditions():

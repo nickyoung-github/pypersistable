@@ -387,7 +387,35 @@ its attribute `c` is then that default. Use it also to get one stand-in for seve
 An object is found if its latest version meets the conditions. Conditions on the objects it references are tested
 against their latest versions too. Latest means as of the `effective_time` and `entry_time` passed to `exec`, as for
 reads. Deleted objects are not found, but a reference to a deleted object is still followed, as it is when reading.
-The objects found are in no particular order.
+The objects found are in no particular order, unless the query asks for one.
+
+`order_by` puts the objects found in order of one or more fields. `limit` and `offset` then return some of them,
+e.g. a page at a time:
+
+```python
+# The ten customers first by name, then the next ten
+by_name = select(Customer).order_by(Customer.c.name)
+store.exec(by_name.limit(10))
+store.exec(by_name.limit(10).offset(10))
+# Descending, and by the fields of the objects which fields hold
+store.exec(
+    select(Customer).order_by(Customer.c.address.country, col(Customer.c.name).desc())
+)
+# Or by a function, which may return several fields
+store.exec(select(Customer).order_by(lambda c: (c.address.country, c.name)))
+```
+
+Note:
+- A field is in ascending order unless it is given as `col(field).desc()`
+- Objects with the same value of every field given are ordered by their ids, so the order is the same each time
+  and pages never overlap. `limit` and `offset` without `order_by` go in order of id alone
+- An object whose field is `None` comes last, unless the field is given as `col(field).nulls_first()`
+- Text is ordered as the database orders it. PostgreSQL uses the database's collation, where SQLite and `duckdb`
+  compare character codes, so the order of accented and mixed-case text can differ between stores
+- A field that holds a collection cannot be ordered by, nor can one with no Arrow type, such as `int | str`. Both
+  raise an `UnsupportedTypeError`. An embedded or referenced object is ordered by one of its fields, not by itself
+- Objects of several classes are ordered together. A field that only some of the classes have is `None` for the
+  others, and it must have the same type in each class that has it
 
 A value compared with a field must be of the field's type, or something pydantic converts to it, as it converts
 `"2026-01-02"` to a date. Otherwise a `TypeError` is raised. The value need not meet the field's constraints, such
@@ -425,7 +453,7 @@ SQLAlchemy generates the SQL. Note:
 - A field that holds a collection has no fields to query by. Nor does a member of a `DiscriminatedUnion` that is not
   a class
 - In `SQLStore`, embedded objects are stored as JSON. Of their fields, only strings (and string enums), integers,
-  floats and booleans can be compared
+  floats and booleans can be compared or ordered by
 - In SQLite, a collection is compared as the text of its JSON, so a `dict` is equal only to one with its keys in the
   same order
 - A field with no Arrow type, such as `int | str`, is stored as JSON by `SQLStore` and by an `FSStore` of JSON. It
@@ -498,6 +526,8 @@ Writes and deletes go to the first store only (the front). When several stores h
 queries return the copy nearest the front. Note:
 - Deleting an object from the front makes the copy in a store behind visible again
 - A query finds an object if any store's copy matches, but returns the copy nearest the front, which may not match
+- A query with `order_by`, `limit` or `offset` is not supported yet, and raises a `NotImplementedError`. Each store
+  would order and limit its own objects, not those of the union
 - The objects an object references are read from the same store as it, not from elsewhere in the union
 
 ### Timelined objects

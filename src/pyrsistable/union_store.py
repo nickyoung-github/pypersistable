@@ -98,6 +98,11 @@ class UnionStore(PersistableStore):
         effective_time: dt.datetime = dt.datetime.max,
         entry_time: dt.datetime = dt.datetime.max,
     ) -> list[T]:
+        if statement.ordering or statement.skipped or statement.at_most is not None:
+            # Each store would order and limit its own objects, which is not the order or the limit of them all
+            raise NotImplementedError(
+                f"{self!r} does not support queries which have an order, a limit or an offset"
+            )
         found: dict[PersistableId, T] = {}
         for layer in self.layers:
             for obj in layer.exec(statement, effective_time, entry_time):

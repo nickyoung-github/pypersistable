@@ -4,7 +4,8 @@ It reads through the store's own methods, so the classes of the objects must be 
 in. That is what lets it work with every kind of store, with a UnionStore, and with Timelined objects.
 
 For now it reads every object of a type to answer each request for a page, then filters, sorts and pages them here.
-That is fine for thousands of objects, and too slow for millions: the stores cannot yet sort or page a query.
+That is fine for thousands of objects, and too slow for millions. It does not yet ask the store to sort and page,
+as a query's order_by, limit and offset now can, because a UnionStore cannot do so.
 """
 
 import datetime as dt

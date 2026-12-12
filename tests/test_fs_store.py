@@ -36,6 +36,7 @@ from pyrsistable import (
 )
 from pyrsistable import fs_store as module
 from pyrsistable.arrow import dataclass_fields
+from pyrsistable.query import select
 
 
 @pytest.fixture(params=list(RecordFormat), ids=lambda f: f.name)
@@ -85,7 +86,13 @@ def test_parquet_records_written_before_active(tmp_path):
     )
     node = Node(name="a")
     node.write(FSStore(f"file://{tmp_path}", arrow_converter=before))
-    assert Node.read(FSStore(f"file://{tmp_path}"), name="a") == node
+    store = FSStore(f"file://{tmp_path}")
+    assert Node.read(store, name="a") == node
+    # And found by a query, which leaves out what is deleted
+    assert store.exec(select(Node).limit(1)) == [node]
+    Node(name="b").write(store)
+    node.del_(store)
+    assert store.exec(select(Node).order_by(Node.c.name)) == [Node(name="b")]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows doesn't support chmod")
