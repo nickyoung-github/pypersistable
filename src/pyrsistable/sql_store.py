@@ -66,6 +66,7 @@ from .persistable_store_base import (
     _lost,
 )
 from .query import Member, as_json_holds, build
+from .query import Select as Query
 from .reference import COLLECTOR, RESOLVER, ReferenceCollector, ReferenceResolver
 from .type_registry import TypeRegistry
 from .typed_cache import type_adapter
@@ -401,11 +402,7 @@ class SQLStore(PersistableStoreBase):
             }
 
     def _query(
-        self,
-        typ: type[Persistable],
-        conditions: tuple[ColumnElement[bool], ...],
-        effective_time: dt.datetime,
-        entry_time: dt.datetime,
+        self, statement: Query, effective_time: dt.datetime, entry_time: dt.datetime
     ) -> list[str]:
         with self.__engine.connect() as conn:
 
@@ -417,8 +414,7 @@ class SQLStore(PersistableStoreBase):
                 return select(*(c for c in columns if c.name in persisted)).subquery()
 
             query = build(
-                typ,
-                conditions,
+                statement,
                 records,
                 self.__field,
                 self.__arrow,

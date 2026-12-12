@@ -80,6 +80,15 @@ def test_queried_of_each_store(stores):
     assert sorted(c.name for c in found) == ["Acme", "Other", "Ours"]
     assert ours in found
 
+    # Not yet in an order or within a limit, which each store would apply to its own objects alone
+    for statement in (
+        select(Counterparty).order_by(Counterparty.c.name),
+        select(Counterparty).limit(1),
+        select(Counterparty).offset(1),
+    ):
+        with pytest.raises(NotImplementedError, match="an order, a limit or an offset"):
+            union.exec(statement)
+
 
 def test_deleted_from_the_front(stores):
     front, back = stores

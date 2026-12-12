@@ -2,6 +2,7 @@
 
     db.exec(select(Trade).where(Trade.c.counterparty.parent.country == "Belgium", Trade.c.notional > 1e6))
     db.exec(select(Trade).where(lambda t: t.notional > 1e6))
+    db.exec(select(Trade).order_by(col(Trade.c.notional).desc()).limit(10))
 
 A class's attribute c is a stand-in for it, as columns gives, whose attributes are the query columns of its fields:
 SQLAlchemy's, so with its operators. Those of a field holding an object, embedded or by Reference, are the object's fields: and of one which may
@@ -12,11 +13,13 @@ import datetime as dt
 from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
+from copy import copy
 from dataclasses import dataclass
 from functools import cache
 from types import NoneType, UnionType
 from typing import Annotated, Any, Self, Union, cast, get_args, get_origin
 
+import pyarrow as pa
 import sqlalchemy as sa
 from orjson import dumps
 from pydantic import ValidationError
@@ -24,6 +27,7 @@ from pydantic_addons import DiscriminatedMarker, tag
 from pydantic_core import to_jsonable_python
 from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.sql import operators, visitors
+from sqlalchemy.sql.elements import Null
 from sqlalchemy.types import NullType
 
 from .arrow import (
@@ -132,6 +136,10 @@ class _Fields:
         self.__path = path
         self.__reference = reference
 
+    def __repr__(self) -> str:
+        names = " | ".join(t.__qualname__ for t in self.__roots)
+        return ".".join((names, *self.__path))
+
     def __getattr__(self, name: str) -> Any:
         # Of those of its types which have the field
         held = [
@@ -180,13 +188,22 @@ def columns[T](*types: type[T]) -> type[T]:
 
 
 class Select[T: Persistable]:
-    """The objects of types, registered Persistable classes, meeting all its conditions: see PersistableStore.exec"""
+    """The objects of types, registered Persistable classes, meeting all its conditions. They can be put in an
+    order, and limited to some of them. See PersistableStore.exec"""
 
-    def __init__(
-        self, *types: type[T], conditions: tuple[sa.ColumnElement[bool], ...] = ()
-    ):
+    def __init__(self, *types: type[T]):
         self.types = types
-        self.conditions = conditions
+        self.conditions: tuple[sa.ColumnElement[bool], ...] = ()
+        # Set by order_by, offset and limit
+        self.ordering: tuple[sa.ColumnElement, ...] = ()
+        self.skipped = 0
+        self.at_most: int | None = None
+
+    def __changed(self, **changes: Any) -> Self:
+        """A copy with some attributes changed, so that a select can be built on without being altered"""
+        made = copy(self)
+        vars(made).update(changes)
+        return made
 
     def where(
         self, *conditions: "sa.ColumnElement[bool] | bool | Callable[[type[T]], Any]"
@@ -204,7 +221,42 @@ class Select[T: Persistable]:
                     f"Not a condition on the fields of a stand-in from columns: {condition!r}"
                 )
             made.append(condition)
-        return type(self)(*self.types, conditions=(*self.conditions, *made))
+        return self.__changed(conditions=(*self.conditions, *made))
+
+    def order_by(self, *fields: Any) -> Self:
+        """Puts the objects in order of fields of a stand-in for the types, e.g. t.notional. A field is ascending
+        unless given as col(t.notional).desc(). Objects with the same value of one field are ordered by the next,
+        and finally by their ids, so the order is the same every time. A function can be given instead: it is passed
+        a stand-in and returns a field, or a tuple of them.
+
+        An object whose field is None comes last, unless the field is given with .nulls_first()"""
+        made = []
+        for given in fields:
+            if not isinstance(given, sa.ColumnElement) and callable(given):
+                given = given(columns(*self.types))
+            for field in given if isinstance(given, tuple) else [given]:
+                if not isinstance(field, sa.ColumnElement):
+                    # E.g. an embedded or referenced object: order by one of its fields instead
+                    raise TypeError(
+                        f"Not a field of a stand-in from columns, to order by: {field!r}"
+                    )
+                made.append(field)
+        return self.__changed(ordering=(*self.ordering, *made))
+
+    def limit(self, at_most: int | None) -> Self:
+        """Gives at most this many objects: the first ones in the order asked for, or in order of id if no order
+        was asked for. None removes the limit"""
+        return self.__changed(at_most=_number_of_objects(at_most))
+
+    def offset(self, skipped: int) -> Self:
+        """Leaves out this many objects from the start, in the same order as limit uses"""
+        return self.__changed(skipped=_number_of_objects(skipped))
+
+
+def _number_of_objects[N: int | None](number: N) -> N:
+    if number is not None and (not isinstance(number, int) or number < 0):
+        raise ValueError(f"Not a number of objects: {number!r}")
+    return number
 
 
 select = Select
@@ -309,24 +361,106 @@ def _value(
     return arrow.arrow_value(value, arrow.arrow_type(hint))
 
 
+# SQLAlchemy wraps a field in one of these for each of asc(), desc(), nulls_first() and nulls_last()
+_NULLS_PLACED = (operators.nulls_first_op, operators.nulls_last_op)
+_DIRECTIONS = (operators.asc_op, operators.desc_op, *_NULLS_PLACED)
+
+
 def build(
-    typ: type[Persistable],
-    conditions: tuple[sa.ColumnElement[bool], ...],
+    statement: Select,
     records: Callable[[type], sa.FromClause | None],
     field: Callable[[sa.FromClause, type, tuple[str, ...], Any], sa.ColumnElement],
     arrow: ArrowConverter,
     effective_time: dt.datetime,
     entry_time: dt.datetime,
 ) -> sa.Select | None:
-    """A query of the ids of the objects of typ whose latest versions, as of the times, meet the conditions, as do
-    those of the objects they reference. None if no objects of typ are persisted.
+    """A query of the ids of the objects which statement selects. An object is selected if it is not deleted and
+    its latest version, as of the times, meets the conditions, as do those of the objects it references. The ids are
+    in the statement's order and within its limit, if it has them. None if no objects of its types are persisted.
 
-    records: the persisted records of a type, with columns _object_id, _effective_time and _entry_time: None if none
+    records: the persisted records of a type, with columns _object_id, _effective_time and _entry_time, and _active
+        unless every record was written before records had it: None if none
     field: a column of the latest of those records, given them, their type, a path within it (of a field of it, or of
         an object embedded in it, with a Member for each DiscriminatedUnion it is within) and the field's type hint:
         null if not persisted
     arrow: converts the values compared with fields, as when written
     """
+    # Each thing to order by is split into the key (a field, or something computed from fields) and its directions
+    keys: list[sa.ColumnElement] = []
+    directions: list[list[Any]] = []
+    for key in statement.ordering:
+        wrapped_in = []
+        while isinstance(key, sa.UnaryExpression) and key.modifier in _DIRECTIONS:
+            wrapped_in.append(key.modifier)
+            key = key.element
+        keys.append(key)
+        directions.append(wrapped_in)
+
+    built = [
+        of_type
+        for typ in statement.types
+        if (of_type := _build(typ, statement.conditions, keys, records, field, arrow, effective_time, entry_time))
+    ]  # fmt: skip
+    ordered = bool(keys) or statement.skipped or statement.at_most is not None
+    if not built:
+        return None
+    if len(built) == 1 and not ordered:
+        return built[0][0]
+
+    for i, key in enumerate(keys):
+        if len({key_types[i] for _, _, key_types in built} - {None}) > 1:
+            raise TypeError(
+                f"{key} is of another type in each of the classes selected, so cannot be ordered by"
+            )
+
+    def typed(i: int, key: sa.ColumnElement) -> sa.ColumnElement:
+        """A key which is null because the class has no such field, cast to the key's type in a class which has it.
+        Otherwise PostgreSQL guesses that the nulls of two such classes are text, then refuses to combine them with
+        a number"""
+        if isinstance(key, Null):
+            others = (of_type[1][i].type for of_type in built)
+            if known := [t for t in others if not isinstance(t, NullType)]:
+                return sa.cast(key, known[0])
+        return key
+
+    selects = [
+        query.add_columns(*(typed(i, k).label(f"_k{i}") for i, k in enumerate(made)))
+        for query, made, _ in built
+    ]
+    # The ids of every class together, so that the order and the limit apply to them all at once
+    rows = (sa.union_all(*selects) if len(selects) > 1 else selects[0]).subquery()
+    query = sa.select(rows.c._object_id)
+    if not ordered:
+        return query
+    orders = []
+    for i, wrapped_in in enumerate(directions):
+        column = rows.c[f"_k{i}"]
+        for direction in reversed(wrapped_in):
+            column = direction(column)
+        # Databases differ on where nulls go, so they go last unless the query says
+        placed = set(wrapped_in) & set(_NULLS_PLACED)
+        orders.append(column if placed else column.nulls_last())
+    # Finally by id, so that the order is the same every time: paging with limit and offset relies on that
+    return (
+        query.order_by(*orders, rows.c._object_id)
+        .limit(statement.at_most)
+        .offset(statement.skipped or None)
+    )
+
+
+def _build(
+    typ: type[Persistable],
+    conditions: tuple[sa.ColumnElement[bool], ...],
+    keys: list[sa.ColumnElement],
+    records: Callable[[type], sa.FromClause | None],
+    field: Callable[[sa.FromClause, type, tuple[str, ...], Any], sa.ColumnElement],
+    arrow: ArrowConverter,
+    effective_time: dt.datetime,
+    entry_time: dt.datetime,
+) -> tuple[sa.Select, list[sa.ColumnElement], list[str | None]] | None:
+    """The query build makes, for the objects of one type and in no order. With it come the keys to order by, as
+    columns of this type's records, and the Arrow type of each key that is a field. None if no objects of typ are
+    persisted"""
 
     def latest(typ: type) -> sa.Subquery | None:
         if (persisted := records(typ)) is None:
@@ -490,7 +624,26 @@ def build(
         return None
 
     made = [visitors.replacement_traverse(c, {}, replace) for c in conditions]
-    return sa.select(root.c._object_id).select_from(source).where(*made)
+    if (active := root.c.get("_active")) is not None:
+        # Not deleted. A record written before records had _active has null, and is not deleted
+        made.insert(0, sa.func.coalesce(active, sa.true()))
+
+    key_types: list[str | None] = []
+    for key in keys:
+        hint = resolve(key)[1] if isinstance(key, FieldColumn) else None
+        key_type = None if hint is None else arrow_type(hint)
+        if hint is not None and (key_type is None or pa.types.is_nested(key_type)):
+            # A collection, or a field a store holds as JSON, which databases order differently if at all
+            raise UnsupportedTypeError(
+                f"{key.name} cannot be ordered by: {hint} is not a single value"
+            )
+        key_types.append(key_type and str(key_type))
+    ordered = [visitors.replacement_traverse(k, {}, replace) for k in keys]
+    return (
+        sa.select(root.c._object_id).select_from(source).where(*made),
+        ordered,
+        key_types,
+    )
 
 
 _DUCKDB = PGDialect(paramstyle="qmark")

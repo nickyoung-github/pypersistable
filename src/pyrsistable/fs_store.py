@@ -52,6 +52,8 @@ from .typed_cache import type_adapter
 if TYPE_CHECKING:
     import sqlalchemy as sa
 
+    from .query import Select
+
 
 def persistable_arrow_converter() -> ArrowConverter:
     """An ArrowConverter for Persistables, handling Reference and DiscriminatedUnion. Add handlers for your own types"""
@@ -637,11 +639,7 @@ class FSStore(PersistableStoreBase):
 
     @_again
     def _query(
-        self,
-        typ: type[Persistable],
-        conditions: "tuple[sa.ColumnElement[bool], ...]",
-        effective_time: dt.datetime,
-        entry_time: dt.datetime,
+        self, statement: "Select", effective_time: dt.datetime, entry_time: dt.datetime
     ) -> list[str]:
         # Lazily: queries need sqlalchemy, which FSStore otherwise does not
         import sqlalchemy as sa
@@ -670,12 +668,15 @@ class FSStore(PersistableStoreBase):
             def records(typ: type[Persistable]) -> "sa.FromClause | None":
                 if not (source := self._source(typ)):
                     return None
-                if parquet:
-                    persisted = sa.func.read_parquet(
-                        source, sa.text("union_by_name = true")
-                    ).table_valued(
-                        "_object_id", "_effective_time", "_entry_time", "_data"
+
+                def of_parquet(*more: str) -> "sa.FromClause":
+                    read = sa.func.read_parquet(source, sa.text("union_by_name = true"))
+                    return read.table_valued(
+                        "_object_id", "_effective_time", "_entry_time", "_data", *more
                     )
+
+                if parquet:
+                    persisted = of_parquet("_active")
                 else:
                     # Each record as the JSON it is, of which duckdb reads only what a query asks of it: see field
                     (json,) = (
@@ -695,16 +696,24 @@ class FSStore(PersistableStoreBase):
                             for name in ("_effective_time", "_entry_time")
                         ),
                         sa.func.json_extract(json, "$._data").label("_data"),
+                        # Null if written before records had it
+                        sa.cast(
+                            sa.func.json_extract(json, "$._active"), sa.Boolean
+                        ).label("_active"),
                     ).subquery()
                 if not ask:
                     return persisted
                 try:
-                    schema = run(sa.select(persisted.c._data).limit(0)).to_arrow_table()
+                    every = sa.select(sa.literal_column("*")).select_from(persisted)
+                    schema = run(every.limit(0)).to_arrow_table().schema
                 except duckdb.IOException:
                     if not isinstance(source, str) or self._list(source):
                         raise
                     return None
-                data_types[typ] = schema.schema.field(0).type
+                data_types[typ] = schema.field("_data").type
+                if "_active" not in schema.names:
+                    # Every file was written before records had it
+                    return of_parquet()
                 return persisted
 
             def field(
@@ -775,8 +784,7 @@ class FSStore(PersistableStoreBase):
             while True:
                 try:
                     query = build(
-                        typ,
-                        conditions,
+                        statement,
                         records,
                         field,
                         self._arrow,

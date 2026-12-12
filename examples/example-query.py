@@ -141,6 +141,13 @@ for name, store in stores.items():
         "Abacus"
     ]
 
+    # In order, and limited: the two largest trades, then the rest
+    largest = select(Trade).order_by(col(Trade.c.notional).desc())
+    first = [trade.trade_id for trade in store.exec(largest.limit(2))]
+    print(f"({name}) The two largest trades, largest first: {first}")
+    rest = [trade.trade_id for trade in store.exec(largest.offset(2))]
+    print(f"({name}) And the rest: {rest}")
+
     # As of a time: as the objects were then, and those they reference
     before = dt.datetime.now(dt.UTC)
     replace(acme, address=Address(city="Paris", country="France")).write(store)
